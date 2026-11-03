@@ -102,164 +102,262 @@ Row app depends on column app. `FW` = Frappe core tables every site has (User, C
 
 ---
 
+---
+
 # PART 2. The analysis
 
-## Section 1. Solution, step by step
+## Section 1. Solution: what we will do and why
 
-| Step | In plain language | Gap from Part 1 it closes |
+### 1.1 The idea in plain words
+
+Today, all the apps live in **one big room with one shared key**. The front door checks who you are (login and roles). But once an app's code is running inside, it holds the key to **every cabinet in the room**: ERPNext's accounts, Helpdesk's tickets, everything.
+
+The fix is the same as in a real office: give **each app its own locked room and its own key**, keep **one front desk** that checks who you are and which rooms you may enter, and let the rooms talk to each other only through a **service window** (a small, controlled, read-only channel) instead of walking into each other's cabinets.
+
+| In the office | In NXERP | Frappe feature that does it |
 | --- | --- | --- |
-| 1 | Measure first: run the database queries on a restored copy and write the real table-by-app and grant facts down. Harden what exists now: encrypt backups, take the DB root password out of long-running containers, do a restore drill. | Rows 13 and 14; **UNRESOLVED** facts; backups that leak `encryption_key` |
-| 2 | Give every app its own **site** (its own database and database account). Frappe already limits each site's account to that site's database. | 1.2: one shared account |
-| 3 | Give every app its own **stack**: containers, Redis, secrets volume, network. Put ERPNext's database on its own instance. | Sites on one bench share Redis, workers and credential files |
-| 4 | Add an **identity site** that holds login and "who may open which app", and no business data. App sites trust it through Frappe's own OAuth login. Grants are pushed to the app sites. | The one-login promise, without one shared database |
-| 5 | Replace Helpdesk's in-process hooks on Customer, User Permission and DocShare with a **read-only API and signed events**. Helpdesk stops writing into ERPNext. | Rows 1 to 6 |
-| 6 | Move the data with a rehearsed, reversible cutover: clone the live site into the Helpdesk site, remove what is not Helpdesk, keep the original untouched until a decision point. | "Live clients: preserve existing data" |
+| A locked room per department | each app gets its own **site**: its own database and its own database login | `bench new-site` (one database account per site, **EVIDENCE** in Section 3) |
+| Rooms with their own walls, not just their own doors | each app runs in its **own set of containers** with its own cache (Redis) and its own passwords | separate Docker Compose projects and networks |
+| One front desk | an **identity site** that holds the one login and the list of who may open which app | Frappe `/login` plus the `nxerp` access layer you already have |
+| Visitors show a badge instead of signing in again | **single sign-on**: the app site asks the identity site "who is this?" | Frappe OAuth provider and Social Login Key |
+| A service window between rooms | **versioned read-only API** and **signed events** | Frappe REST token and Webhook |
+| Safe for the finance room | ERPNext's database runs on its **own database server** | a second MariaDB container |
 
-Each step is its own phase in Part 3, except steps 2 and 3, which are Phase 2.
+### 1.2 The steps, and which gap each step closes
+
+| Step | What we do (plain words) | Gap from Part 1 it closes | Phase |
+| --- | --- | --- | --- |
+| 1 | Measure the real system on a copy, and fix the cheap risks now: encrypt backups, test a restore | We have unverified facts; backups are unencrypted | 1 |
+| 2 | Build three empty, separate environments: identity, ERPNext, Helpdesk, each with its own database, cache and passwords, joined only by narrow channels | One shared database login reaches every table | 2 |
+| 3 | Make the one login work across the three environments, and send "this person may open Helpdesk" from the identity site to the Helpdesk site | One login promise, no shared database | 3 |
+| 4 | Replace Helpdesk's direct reach into ERPNext's customer records with a read-only service window and signed change events | Helpdesk writes into and hooks into ERPNext today | 4 |
+| 5 | Move the live data across in a short freeze window, with a rehearsed way back, then retire the old shared setup | Live clients: we must keep all existing data | 5 |
+
+### 1.3 What stays the same, what changes
+
+| Stays the same | Changes |
+| --- | --- |
+| Users type their password once, at Frappe's `/login` page | That page now lives on the **identity site** only |
+| The launcher and role-based app access | The launcher links to each app's own address |
+| ERPNext screens, Helpdesk screens, customer portal | Each app has its own web address |
+| Roles such as Agent or Sales User, assigned inside each app | Access to an app is granted on the identity site and copied to the app |
+| Everything you can do in ERPNext and Helpdesk today | Helpdesk can **read** ERPNext customer details but no longer **writes** to ERPNext |
 
 ## Section 2. Chosen architecture
 
-**Decision (JUDGMENT): a stack and a site per app, an identity site, two database tiers.** It follows what Frappe supports (multi-site, per-site database account, OAuth provider, Social Login Key, Webhook) and adds only Docker networks, MariaDB account hardening and backup encryption.
+### 2.1 The decision, in the standard decision-record format
 
-### 2.1 Components and what each owns
+| Part | Content |
+| --- | --- |
+| **Context** | **FACT**: six apps share one site, one database and one database login (Part 1). A flaw in any app, for example the internet-facing Helpdesk portal, runs with a login that reaches every table. |
+| **Decision** | **JUDGMENT**: run each app as its own **site in its own set of containers (a "stack")**, add an **identity site** for login and access grants, give ERPNext a **separate database server**, and let apps exchange data only through **versioned APIs and signed events**. |
+| **Consequences** | A flaw in Helpdesk exposes only Helpdesk's database. More things to run (three sites, two database servers). Helpdesk can no longer write into ERPNext. Backups and restores become per app. |
+| **Pattern names** | This is the well-known "database per service" pattern (microservices.io) applied at Frappe's natural boundary, the site, with a "bridge" mix of shared and dedicated parts (AWS SaaS Lens). See Section 3 for the sources I opened. |
 
-| Component | Contains | Owns (data) | Database | Tier |
-| --- | --- | --- | --- | --- |
-| `id` stack, site `id.<domain>` (NEW) | frappe + `nxerp` only | users, passwords, 2FA secrets, `NXERP Access: *` grants, customer logins (A4), OAuth clients | own DB and account | standard |
-| `erp` stack, site `erp.<domain>` (NEW) | frappe, payments, erpnext, `nxerp` (gate and bridge only) | accounting, HR, operations, customer master | own DB and account | **restricted** (own MariaDB instance) |
-| `hd` stack, site `hd.<domain>` (NEW) | frappe, telephony, helpdesk, `nxerp` (gate only) | tickets, agents, SLAs, knowledge base, HD Customer mirror | own DB and account | standard (shares an instance with `id`, separate account) |
-| edge proxy (NEW) | nginx, host routing, TLS by the host | nothing | none | n/a |
-| future app | one stack per app | its own data | its own DB and account | by promotion rule |
-
-### 2.2 Boundary diagram
+### 2.2 The picture: today and after
 
 ```mermaid
 flowchart LR
-  user([Browser]) --> edge[edge nginx: routes by host name, only published port]
+  subgraph TODAY["TODAY: one room, one key"]
+    A1["ERPNext"] --- DB1[("ONE database, ONE login for all apps")]
+    A2["Helpdesk"] --- DB1
+    A3["telephony, payments, nxerp"] --- DB1
+  end
+  subgraph AFTER["AFTER: a locked room per app"]
+    ID["Identity site: login + who may open which app"]
+    E["ERPNext site"] --- DE[("ERPNext database (own server)")]
+    H["Helpdesk site"] --- DH[("Helpdesk database")]
+    ID --- DI[("Identity database")]
+    H -. "read-only service window" .-> E
+    ID -. "access grants" .-> E
+    ID -. "access grants" .-> H
+  end
+```
+
+How to read the right side: each box is a separate website (a Frappe "site") with its own database and its own passwords. Solid lines are "this app owns this database". Dashed lines are the only allowed conversations between apps.
+
+### 2.3 The parts, one by one
+
+| Part | What it is, in plain words | What it holds | Who or what can reach it | Technology |
+| --- | --- | --- | --- | --- |
+| **Identity site** `id.<domain>` (NEW) | The front desk. Where you type your password, and where "may this person open Helpdesk?" is decided. | users, passwords, 2FA, app access grants, customer logins (assumption A4) | browsers (login page), app sites (to ask "who is this?") | Frappe site with only the `nxerp` app |
+| **ERPNext site** `erp.<domain>` (NEW) | The accounting and operations app | accounting, HR, operations, customer master | browsers; Helpdesk through the read-only window | Frappe site: frappe, payments, erpnext, `nxerp` |
+| **Helpdesk site** `hd.<domain>` (NEW) | The ticketing app and customer portal | tickets, agents, SLAs, knowledge base, a mirror of customer names | browsers and the internet (customers) | Frappe site: frappe, telephony, helpdesk, `nxerp` |
+| **Standard database server** (NEW) | MariaDB holding the identity and Helpdesk databases, each behind its own login | two databases | only its own site's containers | MariaDB 11.8 container on a private network |
+| **Restricted database server** (NEW) | A second MariaDB holding only ERPNext's database | one database | only the ERPNext site's containers | MariaDB 11.8 container on a private network |
+| **Edge proxy** (NEW) | The one door from the internet: sends each web address to the right app | nothing | the internet | nginx, the only published port |
+| **Service window** (NEW) | Two small, controlled channels between apps: grants from identity to apps, and customer details from ERPNext to Helpdesk | nothing stored | only the other apps' backends, with a token | `nxerp-api` Docker network, Frappe REST token, signed Webhook |
+
+Each app site, with its own containers, cache and passwords, is what this document calls a **stack**.
+
+### 2.4 The technical boundary diagram (for engineers)
+
+```mermaid
+flowchart TB
+  user(["Browser"]) --> edge["Edge proxy: routes by web address, only open port"]
   edge --> idb
   edge --> erpb
   edge --> hdb
-  subgraph ID[stack id: network net-id]
-    idb[backend + worker + scheduler: nxerp platform app]
-    idr[(redis id)]
+  subgraph IDS["Identity stack"]
+    idb["identity site: backend, worker, scheduler"]
+    idr[("cache and queue")]
   end
-  subgraph ERP[stack erp: network net-erp: RESTRICTED]
-    erpb[backend + worker + scheduler: erpnext + payments + nxerp gate]
-    erpr[(redis erp)]
+  subgraph ERPS["ERPNext stack (restricted)"]
+    erpb["ERPNext site: backend, worker, scheduler"]
+    erpr[("cache and queue")]
   end
-  subgraph HD[stack hd: network net-hd]
-    hdb[backend + worker + scheduler: helpdesk + telephony + nxerp gate]
-    hdr[(redis hd)]
+  subgraph HDS["Helpdesk stack"]
+    hdb["Helpdesk site: backend, worker, scheduler"]
+    hdr[("cache and queue")]
   end
-  subgraph DBS[MariaDB instance: standard, internal network]
-    dbid[(db_id, account_id)]
-    dbhd[(db_hd, account_hd)]
+  subgraph STD["Standard database server (private network)"]
+    dbid[("identity database, own login")]
+    dbhd[("Helpdesk database, own login")]
   end
-  subgraph DBR[MariaDB instance: restricted, internal network]
-    dberp[(db_erp, account_erp)]
+  subgraph RES["Restricted database server (private network)"]
+    dberp[("ERPNext database, own login")]
   end
   idb --- dbid
   hdb --- dbhd
   erpb --- dberp
-  idb -. grants: scoped token .-> hdb
-  idb -. grants: scoped token .-> erpb
-  hdb -. customer context: read-only token .-> erpb
-  erpb -. customer events: signed webhook .-> hdb
+  idb -. "grants (scoped token)" .-> erpb
+  idb -. "grants (scoped token)" .-> hdb
+  hdb -. "customer details (read-only token)" .-> erpb
+  erpb -. "customer changes (signed webhook)" .-> hdb
 ```
 
-Boundary rules, each testable (Section 3):
+The five rules that make this a boundary, each testable (Section 3.3):
 
-| Rule | Control |
+| Rule | How it is enforced |
 | --- | --- |
-| A stack reaches only its own database | each MariaDB instance sits on an `internal: true` Docker network that only its stacks join; the account is host-scoped (`--mariadb-user-host-login-scope`) |
-| No long-running container holds a DB root credential | the root password exists only in a one-shot `create-site` run (today dev `compose.yaml:39` violates this) |
-| Apps talk through two named channels only | an `nxerp-api` network carries backend-to-backend HTTP; no peer database, Redis, websocket or worker is reachable |
-| Browsers reach only the edge | only the edge proxy publishes a port (today only `proxy`, `compose.yaml:132`, already true) |
-| Secrets are per stack | each stack has its own `sites` volume and `common_site_config.json`; no volume is mounted in two stacks |
+| An app reaches only its own database | the database servers sit on private Docker networks that only their own app's containers join; each database login is allowed from that network only |
+| No long-running container holds the database admin (root) password | root exists only in a one-time "create site" run (today the dev `bench` container keeps it: `deploy/docker/compose/dev/compose.yaml:39`) |
+| Apps talk only through two named channels | a separate `nxerp-api` network carries only app-to-app web requests; no database, cache or worker port is reachable across apps |
+| Browsers reach only the edge proxy | only the proxy publishes a port (already true today: `deploy/docker/compose/staging-like/compose.yaml:132`) |
+| Passwords are per app | each app has its own secrets volume and config; no volume is shared |
 
-### 2.3 Data-flow diagram: a Helpdesk request that needs customer context
+### 2.5 How login works, step by step
+
+```mermaid
+sequenceDiagram
+  participant U as User browser
+  participant H as Helpdesk site
+  participant I as Identity site
+  U->>H: 1 open the Helpdesk address
+  H-->>U: 2 not signed in: send to the identity site
+  U->>I: 3 login page: password (and 2FA if set)
+  I-->>U: 4 signed in at the identity site, back to Helpdesk with a one-time code
+  U->>H: 5 here is the code
+  H->>I: 6 who is this? (server to server)
+  I-->>H: 7 name and email
+  H->>H: 8 is this user enabled here, with Helpdesk access? if not, stop
+  H-->>U: 9 signed in to Helpdesk
+```
+
+In plain words: you type your password **once**, at the identity site. When you open ERPNext or Helpdesk, they send you to the identity site, which sends you back with proof of who you are. The app then checks its own list: "is this person enabled here?" That list is kept in sync by the identity site (the "grants" arrow in the diagram above). If you are not on the list, you get the friendly "no access" page you already have. **Step 8 is the same role check as today**, run by the same `nxerp` code, now on each app's own site.
+
+### 2.6 How Helpdesk gets ERPNext customer details
 
 ```mermaid
 sequenceDiagram
   participant A as Agent browser
-  participant H as hd backend
-  participant C as hd redis cache
-  participant E as erp backend
-  A->>H: open ticket (session cookie after login at id)
-  H->>H: nxerp gate: enabled user with Helpdesk grant, else 403
-  H->>H: read HD Customer mirror from db_hd
-  H->>C: context cached? (TTL 5 min)
-  C-->>H: miss
-  H->>E: GET customer_context (read-only token, nxerp-api network)
-  E->>E: validate token, rate limit, audit log
-  E-->>H: minimal DTO (version 1)
-  H->>C: store
-  H-->>A: ticket + customer context
-  Note over H,E: if erp is down or the token is revoked, Helpdesk shows the mirror only
+  participant H as Helpdesk site
+  participant C as Helpdesk cache
+  participant E as ERPNext site
+  A->>H: 1 open a ticket
+  H->>H: 2 access check, then read the local customer record
+  H->>C: 3 customer details already cached?
+  C-->>H: 4 no
+  H->>E: 5 read-only request for this customer (token)
+  E->>E: 6 check token, rate limit, write an audit line
+  E-->>H: 7 small answer: name, type, group, open invoice count
+  H->>C: 8 keep for 5 minutes
+  H-->>A: 9 ticket plus customer details
 ```
 
-### 2.4 Failure-point diagram
+If ERPNext is down, step 5 fails and Helpdesk shows the customer name it already has, with a note that details are unavailable. **No ticket is lost.** Customer changes in ERPNext reach Helpdesk as signed messages (a webhook); if one is lost, a nightly job catches up.
+
+### 2.7 Data and passwords: today versus after
+
+| Item | Today (**FACT**) | After |
+| --- | --- | --- |
+| Database | one for all apps | one per app |
+| Database login | one login reaches every table | one login per app, allowed on that app's database only (**EVIDENCE**: Frappe grants `ALL PRIVILEGES` on that one database only) |
+| Database server | one | two: standard, and restricted for ERPNext |
+| Cache (Redis) and background workers | shared | per app |
+| Passwords and keys on disk | one shared volume | one volume per app |
+| Backup and restore | the whole system at once | per app, encrypted |
+| Network | one flat network | private networks per app; a narrow channel between apps |
+| Who can sign in | one user table | one user table on the identity site, copied (without passwords) to app sites |
+
+### 2.8 How a new app is added
+
+1. Copy an environment template (Phase 2) and give the new app its own site name and database tier.
+2. Add one entry for it to the app registry in `apps/nxerp_platform/nxerp/registry.py`, with its web address.
+3. Create its site and grant access from the identity site.
+4. Add its rows to the access tests in `apps/nxerp_platform/nxerp/tests/test_access_matrix.py`.
+
+No existing app is touched.
+
+### 2.9 What can go wrong, and what happens
 
 ```mermaid
-flowchart TD
-  F1[identity site down] --> X1[new logins fail; app sessions continue until expiry. Mitigate: session expiry policy, break-glass admin per app]
-  F2[provisioning push fails] --> X2[user not created on the app: deny by default. Retry queue plus nightly reconcile]
-  F3[erp stack down] --> X3[Helpdesk shows mirror data only. No ticket loss]
-  F4[bridge token leaked] --> X4[read-only minimal DTO only. Rotate token, rate limit, audit]
-  F5[DB root credential leaked] --> X5[scope is one instance: the reason erp has its own]
-  F6[host or kernel compromise] --> X6[NOT PROTECTED: every stack on that host]
-  F7[grants drift between id and apps] --> X7[nightly reconcile alerts and fixes toward id]
-  F8[webhook lost after 3 tries] --> X8[Helpdesk nightly pull repairs the mirror]
+flowchart LR
+  F1["Identity site down"] --> M1["New logins fail; signed-in users continue until their session ends"]
+  F2["Access grant not delivered"] --> M2["User is not created on the app, so denied; retry and nightly check fix it"]
+  F3["ERPNext down"] --> M3["Helpdesk shows customer name only; no ticket lost"]
+  F4["Service token leaked"] --> M4["Read-only small answer only; rotate token"]
+  F5["Database admin password leaked"] --> M5["Reaches one database server only"]
+  F6["Server itself compromised"] --> M6["NOT PROTECTED: every app on that server"]
+  F7["Grants out of sync"] --> M7["Nightly check reports and repairs"]
+  F8["Webhook lost"] --> M8["Nightly pull repairs the customer mirror"]
 ```
 
-### 2.5 How apps keep separate data and credentials, and exchange information
+**What this design does NOT protect against**
 
-- **Data and credentials.** One database and one account per site (**EVIDENCE**: Frappe's `CREATE USER` and `GRANT ... ON <db>.*`). One Redis pair, one secrets volume and one `common_site_config.json` per stack. DB root exists once per instance and is held by the infrastructure owner role, not by any app container.
-- **Exchange.** Only versioned APIs and signed events (**EVIDENCE**: Frappe `Webhook` signs the body with HMAC-SHA256 in `X-Frappe-Webhook-Signature` when `enable_security` is on, 3 attempts, failures logged; read directly 2026-11-03). Consumers pin `v1`; providers support the current and previous version. Credentials are per consumer, read-only, revocable. **Never** shared tables, views or cross-database grants.
-- **Schema changes.** An app migrates only its own site. A change that breaks a contract fails the contract test (Phase 4) before release.
-
-### 2.6 How a new app is added
-
-1. Add the app to `deploy/apps.json` after its dependencies and before `nxerp` (existing rule: `docs/architecture/adding-an-app.md`).
-2. Copy a stack environment file (Phase 2 template), set its site name, apps list and DB tier. No existing stack changes.
-3. Add one `AppEntry` to `apps/nxerp_platform/nxerp/registry.py` with its `origin` (NEW field, Phase 3).
-4. Create the site, grant via the identity site, add tests to `apps/nxerp_platform/nxerp/tests/test_access_matrix.py`.
-
-### 2.7 How today's login and role-based app access keep working
-
-| Today | After | Change |
+| Not protected | Why | What reduces the risk |
 | --- | --- | --- |
-| Frappe `/login` (`apps/nxerp_platform/nxerp/www/login.py`) | the same page, served by `id` only | none |
-| `/nxerp/go` router and `/nxerp/apps` launcher | run on `id`; tiles link to each app's origin | `routing.safe_target` gains an exact-match origin allowlist; `AppEntry.origin` (NEW) |
-| Grant = role `NXERP Access: <App>` on the user (`access.py:70`) | same role on `id`; `set_app_access` also enqueues provisioning to the app site | small |
-| Gate on every request (`enforcement.py`) | same code on each app site, against that site's own users and roles | none |
-| App site login | `Social Login Key` of provider "Frappe" pointing to `id`; `System Settings.disable_user_pass_login = 1` (**EVIDENCE**: field exists, description warns to configure a Social Login Key first to avoid lockout) | configuration |
+| Someone taking over the **server or Docker itself** | all apps run on one machine by default | move an app to its own machine when a trigger is met (Section 2.10) |
+| Someone taking over the **identity site** | it decides who may open what | it holds no business data; admins use 2FA; grants are logged |
+| A **valid user misusing** their own access | access is by role | Frappe permissions, audit, the `nxerp` gate |
+| An **infrastructure admin** who holds database admin passwords or backups | they exist | separate custodians; backup key kept apart |
+| A bug in **Frappe itself** | the same code runs in every app | each app yields only its own database; pinned versions; upstream-security runbook |
+| **Overload** of the shared machine | no resource limits today | container limits, connection limits |
+| **Stolen backups** | backups hold data and `encryption_key` | encrypted backups (Phase 1) |
 
-### 2.8 What this design does NOT protect against
+### 2.10 When an app should move to stronger separation
 
-| Not protected | Why | Residual control |
+| Level | Move an app here when |
+| --- | --- |
+| Standard database server (default) | normal business data |
+| Restricted database server | it holds payroll, tax, bank or other regulated data, or is internet-facing and holds finance data, or needs a different restore time |
+| Its own machine | a client or regulator demands physical separation, or a separate admin team runs it, or it needs more resources than limits can give |
+
+### 2.11 Alternatives we rejected
+
+| Alternative | Why not | What would make us reconsider |
 | --- | --- | --- |
-| Host or container-runtime compromise (shared kernel, Docker socket) | all stacks run on one host by default | dedicated-host trigger; host hardening |
-| Compromise of the identity site | it can grant access to every app | holds no business data; MFA for admins; grant audit |
-| A validly granted user misusing the grant | authorisation is by role | Frappe permissions, audit, `nxerp` gate |
-| An infrastructure admin holding DB roots or backups | roots exist | separate custodians; backup key held apart from backups |
-| A Frappe RCE | Frappe code is in every stack, but each stack yields only its own account | pinned versions; upstream-security runbook |
-| Resource exhaustion | no cgroup limits today | container limits; `MAX_USER_CONNECTIONS` |
-| Backup theft | backups include `encryption_key` | encrypt at rest (Phase 1) |
-| A stack on `nxerp-api` sending HTTP to another stack's backend | the network is a mesh of backends | tokens, rate limits, audit (no DB or Redis port is reachable) |
+| Keep one site and harden it | One database login still reaches every table. We do the cheap parts anyway (Phase 1) | none |
+| One site per app but all on one shared environment | They would still share the cache, workers, scheduler and the file with every site's passwords | accepting that exposure to save effort |
+| Several database logins inside one site | Frappe uses one database login per site connection | an upstream feature |
+| Splitting tables by prefix or schema in one database, views across databases, patching Frappe's database layer, shared logins | non-standard, and they keep the shared-login exposure; also excluded in your brief | none |
+| ERPNext as the login provider (no identity site) | One fewer thing to run, but login would depend on the finance system | you accept that |
+| A separate machine per app now | cost and work not justified by the risks on record | the triggers in 2.10 |
+| Rewrite apps as services or use Virtual DocTypes | big effort; no isolation gain over a read API | live cross-app joins needed |
+| An external login system (Keycloak) or SAML now | Frappe v16.53.0 has no native SAML; one more service. Keycloak can be added later through the same Social Login Key | enterprise single sign-on requirement |
 
-### 2.9 Rejected alternatives
+### 2.12 Terms used
 
-| Alternative | Why rejected | What would change it |
-| --- | --- | --- |
-| Keep one site and harden only | cannot meet the goal: one account reaches all tables. Kept as Phase 1 because it is cheap and needed anyway | n/a |
-| Sites per app on one bench | share Redis (keys prefixed by `db_name`), worker pool, scheduler process, `common_site_config.json`, `sites/` credentials | accepting that runtime exposure to save cost |
-| Several DB accounts inside one site | Frappe's `connect()` uses one `db_user` per site connection | an upstream feature |
-| Table prefixes or schemas inside one site's database, cross-database views, patching Frappe's DB layer, shared DB accounts | non-standard, and they keep or reintroduce the shared-credential exposure; excluded by your brief | none |
-| ERPNext site doubles as identity provider | one fewer stack, but couples login availability and blast radius to finance | you accept that coupling |
-| Dedicated host or cluster per app now | cost and operations not justified by the threat model on record | triggers: regulated data; client or regulator demands physical separation; separate admin team |
-| Rewrite apps as services or Virtual DocTypes for cross-app data | large effort; Virtual DocTypes need hand-written fetch code | live cross-app joins required |
-| External IdP (Keycloak) or SAML now | no native SAML in v16.53.0; extra service; Social Login Key already supports Keycloak later | enterprise SSO or SCIM requirement |
+| Term | Meaning |
+| --- | --- |
+| **Site** | One Frappe website with its own database |
+| **Stack** | One site together with its own containers, cache and passwords |
+| **Database login (account)** | A username and password that may use a database; each app has its own |
+| **Identity site** | The site that holds users, passwords and "who may open which app" |
+| **Service window** | The narrow, read-only app-to-app channel |
+| **Token** | A key for a program (not a person) to call an API |
+| **Webhook** | A message sent automatically when something changes, signed so it can be checked |
+| **Tier** | A class of database server: standard or restricted |
 
 ## Section 3. Proof
 
@@ -276,7 +374,7 @@ Rule applied: a vendor using a similar word is not proof. For each source I say 
 | E5 | AWS Well-Architected SaaS Lens, "Silo, pool, and bridge" (docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html) | silo = dedicated resources (for example a separate database or stack); pool = shared; bridge = mixed per component by regulatory profile and noisy-neighbour traits; silo still relies on shared identity and operations | **the tiering idea** (bridge), and that identity stays shared while data is siloed | read directly |
 | E6 | Azure Architecture Center, "Storage and data in multitenant solutions" (learn.microsoft.com/en-us/azure/architecture/guide/multitenant/approaches/storage-data) | options from shared database to dedicated database per tenant; isolate when tenants need their own keys or individual backup and restore policies; antipattern: **table-based isolation inside one database**; keep the other components shared for density | supports separate databases for different backup and restore policies, and **rejects our excluded table-prefix idea** | read directly |
 | E7 | microservices.io, "Database per service" (microservices.io/patterns/data/database-per-service.html) | private tables, schema or server per service; recommends barriers such as separate DB accounts and grants because developers bypass APIs; drawbacks: cross-service queries and transactions, operational complexity; remedies: API composition, CQRS views | supports "own data, access only through the owner's API" and predicts our hardest cost (cross-app reads, which we solve with a read API and a mirror) | read directly |
-| E8 | kubernetes.io, "Multi-tenancy" (kubernetes.io/docs/concepts/security/multi-tenancy/) | namespaces are logical isolation; "hard" multi-tenancy needs data-plane isolation; extreme cases need dedicated clusters or hardware; weigh cost | why a shared host is a stated residual risk (section 2.8) | partly read (page truncated at 100000 characters; sandboxing sections unread) |
+| E8 | kubernetes.io, "Multi-tenancy" (kubernetes.io/docs/concepts/security/multi-tenancy/) | namespaces are logical isolation; "hard" multi-tenancy needs data-plane isolation; extreme cases need dedicated clusters or hardware; weigh cost | why a shared host is a stated residual risk (section 2.9) | partly read (page truncated at 100000 characters; sandboxing sections unread) |
 | E9 | Docker Compose file reference, networks (docs.docker.com/reference/compose-file/networks/) | `internal: true` creates an externally isolated network; services share a network only when both list it; example: `proxy` is isolated from `db` because they share no network | **the network control** for database and Redis isolation | read directly |
 | E10 | MariaDB GRANT reference (mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/grant) | privileges at global, database, table, column level; `REQUIRE SSL`; `MAX_USER_CONNECTIONS` | account hardening available in MariaDB; 11.8 applicability assumed | summarised |
 | E11 | Odoo deployment docs (odoo.com/documentation/18.0/administration/on_premise/deploy.html) | one Odoo server may serve several databases; `dbfilter` selects the database by host name and "is an important part of securing your deployment" | another ERP that runs several databases per server and routes by host name (our edge-by-host routing is the same idea); **the page states no isolation guarantee** (security sections truncated) | partly read |
@@ -352,7 +450,7 @@ Paths were discovered in the repository. **JUDGMENT** on the amount of change; t
 | --- | --- |
 | Helpdesk `doc_events` on `Customer`, `User Permission`, `DocShare` (`hooks.py:82-100`) and `mirror_sync.py`, `user_permission.py`, `doc_share.py` | a signed-webhook receiver and a read-only pull client |
 | The single `mariadb` service and shared `redis-*` services in `deploy/docker/compose/staging-like/compose.yaml` | per-stack Redis; two MariaDB instances (kept in place until cutover so rollback stays possible) |
-| `docs/architecture/adding-an-app.md` steps | the stack-template procedure (section 2.6) |
+| `docs/architecture/adding-an-app.md` steps | the stack-template procedure (section 2.8) |
 
 ### 4.4 New
 
@@ -443,19 +541,61 @@ See the appendix at the end of the document: every item there has a command. The
 
 # PART 3. Implementation phases
 
-Five phases, in order. Each phase is independent enough to stop after: the old single-site stack keeps running untouched until the cutover in Phase 5, so every phase before it is reversible by switching the new things off.
+## The route: five phases, clearly separated
 
-| Phase | Delivers | Needs your hands for |
-| --- | --- | --- |
-| 1 | Decisions, measured facts, hardened backups | a restored production backup copy, key custody, schedules |
-| 2 | Three empty stacks, two database tiers, network boundaries, edge routing | host, DNS, certificates, firewall, secrets |
-| 3 | Identity site and login federation, grant provisioning | OAuth clients, service tokens, the lockout-safe switch |
-| 4 | ERP bridge and Helpdesk decoupling | service tokens, webhooks, the owner decision on writes |
-| 5 | Rehearsed migration, cutover, cleanup, restricted database tier | maintenance windows, cutover, decision point |
+```mermaid
+flowchart LR
+  P1["PHASE 1: Measure and harden"] --> P2["PHASE 2: Build the empty separate environments"]
+  P2 --> P3["PHASE 3: One login across the sites"]
+  P3 --> P4["PHASE 4: Replace Helpdesk's reach into ERPNext"]
+  P4 --> P5["PHASE 5: Move live data and switch over"]
+  P5 --> END["DONE: isolated apps, one login"]
+```
 
-## How every Claude Code prompt below is built
+Phases 1 to 4 never touch the live system's data. They build and prove the new design next to the old one. **Only Phase 5 changes what your users and clients use**, and it has a rehearsed way back until the decision point D.
 
-Each prompt is a copy box. They all start with the same safety block (repeated inside each so any one works alone): new branch, no production, no secrets printed, no push or merge, do not wait for approval, and a `USER-ACTION-REQUIRED` section for anything a human must do.
+| Phase | Name | After it, you have | Claude Code does | You do | Proof it worked | Touches the live system? | Can you undo it? |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **1** | Measure and harden | the real facts about today's database; encrypted, tested backups; the decisions written down | audit script, backup encryption, decision record, templates | take a backup copy, restore it on a scratch machine, run the queries, schedule backups, confirm decisions | baseline audit output; a passed restore drill | only a nightly backup job | yes, remove the job |
+| **2** | Build the empty separate environments | three empty sites (identity, ERPNext, Helpdesk), two database servers, private networks, one edge proxy | compose files, `stack.sh`, edge config, isolation tests | server, DNS names, certificates, firewall, secrets, start everything | tests T1 to T6 pass | no: new things beside the old | yes, stop the new things |
+| **3** | One login across the sites | the identity site; single sign-on; access grants copied to app sites | federation code, registry and routing changes, tests | service users and keys, OAuth client, test user, switch off local login last | tests T7 and T8 pass | no: staging only | yes, one setting switches it off |
+| **4** | Replace Helpdesk's reach into ERPNext | read-only customer API and signed change events; Helpdesk no longer writes to ERPNext | bridge code on both sides, contract tests | service users and keys, install webhooks, test with a fake customer | tests T9 and T10 pass | no: staging only | yes, one setting switches it off |
+| **5** | Move live data and switch over | Helpdesk and identity live on the new sites; ERPNext on its own database server; old shared setup retired | migration tools, runbooks, redirect rules, retirement of old code | rehearsals, announcement, the cutover, canary, decision point D, ERP move | reconciliation PASS; T1 to T6 on production | **yes: this is the cutover** | until D; after D only forward |
+
+## What each phase must deliver toward the goals
+
+These are the six results you expect at the end. Every phase has a part in at least one.
+
+| Goal | Plain statement | Phase 1 | Phase 2 | Phase 3 | Phase 4 | Phase 5 | Final proof |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **G1** | A flaw in one app cannot read another app's data | measures it | builds the walls | keeps them | removes cross-app writes | moves live data behind the walls | T1 to T6 on production |
+| **G2** | One login and role-based app access still work | records how it works | n/a | builds the cross-site login | n/a | switches users over | T7, T8 and a user-by-user sign-in check |
+| **G3** | Apps exchange data only through controlled channels | n/a | creates the private channel | grants channel | customer-details channel | removes old hooks | T9, T10 |
+| **G4** | Live data is kept, and the switch can be undone until D | tests restore | n/a | n/a | n/a | rehearsed cutover, delta rollback | reconciliation PASS twice |
+| **G5** | Per-app, encrypted, tested backups | encrypts and drills | per-app backup command | n/a | n/a | restore points and drills | T11 per app |
+| **G6** | A new app can be added without touching the others | n/a | stack template | registry origin | n/a | updated procedure | the add-an-app test in `test_add_app_checklist.py` |
+
+## Is one prompt enough? What can Claude Code do for us?
+
+**One prompt per phase is not enough, and it is not the only work.** Each phase below has **several short prompts** (17 in total). One prompt is one sitting and one pull request; run them in order, and read each report before the next.
+
+| Claude Code can | Claude Code cannot |
+| --- | --- |
+| write and change code, scripts, Docker Compose files, configuration templates | rent or log in to your servers |
+| write tests and run them on a dev site, if Docker is available there | create DNS records or certificates |
+| write runbooks, decision records and checklists | hold or create your real passwords and keys |
+| create branches and commits (never push or merge unless you ask) | take a production backup or touch production |
+| research and read Frappe source in the bench | choose a maintenance window, or decide business questions |
+
+So every phase has two kinds of work, shown in different boxes: **PROMPTS** (Claude Code does it) and **WHAT I MUST DO MYSELF** (you do it, with exact commands).
+
+## How to run a phase
+
+1. Open the phase tab. Read **Part 1** (goal and done-when) and the **At a glance** table.
+2. Paste the **prompts** one at a time, in order, into Claude Code. Each one stops by itself and reports. If it says a step needs you, it writes it under `USER-ACTION-REQUIRED`.
+3. Do **What I must do myself** while or after the prompts run.
+4. Check the **verification** list in Part 8. Only then start the next phase.
+5. If something goes wrong, use the **rollback** in Part 8 of that phase.
 
 ## Glossary (terms you will meet in the steps)
 
@@ -498,11 +638,20 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ```
 
----
-
 ## Phase 1: Decide, measure and harden the current site
 
 ### 1. Goal, completion criteria and risks
+
+**Phase 1 at a glance**
+
+| | |
+| --- | --- |
+| **Outcome** | You know the real facts of today's database, backups are encrypted and a restore has been proven, and the decisions are written down |
+| **Claude Code does** | 3 prompts: audit script, encrypted backup and restore, decision record and templates |
+| **You do** | 11 steps: install `age`, take a backup copy, build a scratch copy, neutralise it, run queries, record, schedule backups, run a restore drill, confirm decisions |
+| **Exit test** | the audit baseline is saved; one restore drill from an encrypted backup passed; ADR-008 accepted |
+| **Touches live?** | only a nightly backup job on the production host |
+| **Rollback** | remove the cron line; revert code (the new options are off unless set) |
 
 **Goal:** turn the unverified parts of Part 1 into measured facts, record the owner decisions, and remove the cheap exposures on the stack that exists today. No architecture change yet.
 
@@ -516,11 +665,17 @@ SAFETY (applies to everything below)
 
 **Risks:** a restored production copy puts personal data on a machine (encrypt the disk, delete afterwards); losing the `age` private key makes every backup unreadable (keep two offline copies); a backup taken at peak hours slows users (run off-peak).
 
-### 2. Prompt to paste into Claude Code
+### 2. Prompts to paste into Claude Code
+
+Three prompts, run in order. Each is one sitting and one branch. Branch names are inside the prompts.
+
+#### Prompt 1A: audit script and cheap container hardening
+
+**Run after:** nothing. **Produces:** `scripts/isolation_audit.sh`. **Time:** one sitting.
 
 ```prompt
 OBJECTIVE
-Phase 1 of the NXERP application-data-isolation plan: harden today's single-site stack and prepare the measurement tooling. No architecture change. Branch name: phase-1/isolation-baseline (create it from the current branch).
+Phase 1, prompt 1A of the NXERP application-data-isolation plan: add a repeatable audit script that measures how isolated the database logins and containers are today, and add one cheap container hardening option. No architecture change. Branch name: phase-1a/isolation-audit (create it from the current branch).
 
 SAFETY (applies to everything below)
 - Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
@@ -532,34 +687,110 @@ SAFETY (applies to everything below)
 - Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
-READ FIRST (in this order)
+READ FIRST
 1. CLAUDE.md and docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Part 1, Section 6, Appendix U1-U14)
-3. deploy/scripts/lib.sh, backup.sh, restore.sh, migrate.sh, healthcheck.sh; deploy/docker/compose/staging-like/compose.yaml; deploy/env/staging-like/.env.example, deploy/env/production/production.env.example; docs/runbooks/backup-restore.md
-4. docs/adr/ADR-002-version-matrix.md and ADR-003-access-model.md (for ADR format)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Part 1 and Section 3.3 tests T1-T6)
+3. deploy/scripts/lib.sh (the helpers dc, inbench, bench; variables NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES), deploy/scripts/healthcheck.sh (style to copy)
+4. deploy/docker/compose/staging-like/compose.yaml
 
 DELIVERABLES (exact)
-1. scripts/isolation_audit.sh (NEW): bash, `set -euo pipefail`, subcommands: `grants` (runs SHOW GRANTS FOR CURRENT_USER and `SELECT user,host FROM mysql.user` through `bench --site "$NXERP_SITE" mariadb` inside the bench service, flags any global privilege, wildcard host or GRANT OPTION), `root-env` (for each of backend websocket queue-worker scheduler prints PASS if NXERP_DB_ROOT_PASSWORD is absent from the container env, printing only a character count, never the value), `ports` (lists published ports, PASS only if exactly one service publishes), `all`. It must reuse deploy/scripts/lib.sh (NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES), print PASS/FAIL lines, never print secrets, exit non-zero on any FAIL.
-2. deploy/scripts/backup.sh: when NXERP_BACKUP_AGE_RECIPIENT is set, after the existing verification create <dir>.tar.age with `tar -C <dir> -cf - . | age -r "$NXERP_BACKUP_AGE_RECIPIENT"`, write its sha256 next to it, and delete the plaintext directory only when NXERP_BACKUP_DELETE_PLAINTEXT=1. Document both variables in the script header. Behaviour without the variable must be unchanged.
-3. deploy/scripts/restore.sh: accept a <dir>.tar.age; when given, require NXERP_BACKUP_AGE_IDENTITY (path to the private key file), decrypt into a mode-700 temp directory, verify SHA256SUMS, restore, and remove the temp directory in a trap. Behaviour for plain directories unchanged.
-4. deploy/env/staging-like/.env.example and deploy/env/production/production.env.example: add the new variable NAMES as commented lines with explanations (no values).
-5. deploy/docker/compose/staging-like/compose.yaml: add `security_opt: ["no-new-privileges:true"]` to the shared x-nxerp anchor only. Do not change anything else in this file.
-6. docs/runbooks/backup-restore.md: add "Encrypted backups" (generate key with age-keygen, where the private key must live, how to restore) and "Restore drill" sections.
-7. docs/architecture-isolation/measurements.md (NEW): a template with the Appendix queries U1-U5 as headed sections and empty result tables (columns: query, date, database touched, redacted output, interpretation). Leave results empty: a human fills them.
-8. docs/adr/ADR-008-application-isolation.md (NEW): status Proposed; context, decision, consequences and alternatives taken from the blueprint Sections 1, 2 and 6; list assumptions A1-A7 as "owner to confirm".
-9. docs/PROGRESS.md: short entry for this phase.
+1. scripts/isolation_audit.sh (NEW): bash, `set -euo pipefail`, same style as deploy/scripts/healthcheck.sh, reusing deploy/scripts/lib.sh. Subcommands:
+   - `grants`: through `bench --site "$NXERP_SITE" mariadb` inside the bench service run `SHOW GRANTS FOR CURRENT_USER;` and `SELECT user, host FROM mysql.user;` (feed the SQL on standard input so backticks stay literal). PASS only if the app account has exactly one database-level grant and no global privilege, no host `%`, no GRANT OPTION; print counts, never passwords.
+   - `root-env`: for each of backend websocket queue-worker scheduler print PASS if NXERP_DB_ROOT_PASSWORD is absent from the container environment (print only a character count, never the value).
+   - `ports`: list published ports; PASS only if exactly one service publishes a port.
+   - `all`: run the three and exit non-zero if any FAIL.
+   Output lines are `PASS name` or `FAIL name reason`. Never print secrets.
+2. deploy/docker/compose/staging-like/compose.yaml: add `security_opt: ["no-new-privileges:true"]` to the shared x-nxerp anchor only. Change nothing else in this file.
+3. docs/PROGRESS.md: a short entry for this prompt.
 
 TESTS TO RUN
-- `bash -n` on every changed or new shell script; `shellcheck` if installed.
-- If Docker is available: run backup.sh with a throwaway age key against the DEV stack site (not production), confirm the .tar.age exists, run restore.sh from it into a scratch compose project (NXERP_COMPOSE_PROJECT=nxerp-scratch), run deploy/scripts/healthcheck.sh, then scripts/isolation_audit.sh all. Quote results.
-- `docker compose -f deploy/docker/compose/staging-like/compose.yaml config -q` with dummy env values.
-- python -I scripts/check_architecture.py
-If Docker is not available, mark each of these UNVERIFIED with the exact command.
+- `bash -n scripts/isolation_audit.sh`; `shellcheck` if installed.
+- `docker compose -f deploy/docker/compose/staging-like/compose.yaml config -q` with dummy env values (NXERP_IMAGE_TAG, NXERP_SITE, NXERP_DB_ROOT_PASSWORD, NXERP_ADMIN_PASSWORD set to placeholders).
+- If Docker is available: start the DEV stack (not production), run `scripts/isolation_audit.sh all` and quote the output. Expect `grants` to show ONE account for all apps (that is the measured problem). If Docker is not available mark the run UNVERIFIED with the exact command.
 
-USER-ACTION-REQUIRED (write this section into docs/architecture-isolation/phase-1-user-actions.md)
-List: installing age on the host, generating and storing the key pair, taking a production backup copy, building the scratch stack, filling measurements.md, scheduling the nightly backup, running the restore drill, confirming A1-A7. Refer to the blueprint Phase 1 section 3 for exact commands.
+USER-ACTION-REQUIRED
+Write docs/architecture-isolation/phase-1-user-actions.md (create it, or append if it exists) with a heading for this prompt: running the audit against the scratch copy (blueprint Phase 1 steps 1.4 to 1.8).
 
-DO NOT WAIT FOR APPROVAL. Report: files changed, test output (redacted), what is UNVERIFIED and why.
+DO NOT WAIT FOR APPROVAL. Report: files changed, command output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 1B: encrypted backups and restore
+
+**Run after:** 1A merged or on the same branch line. **Produces:** `age` encryption in `backup.sh` and decryption in `restore.sh`.
+
+```prompt
+OBJECTIVE
+Phase 1, prompt 1B of the NXERP isolation plan: make backups encrypted (optional, off unless configured) and make restore accept an encrypted backup. Existing behaviour must not change when the new variables are unset. Branch name: phase-1b/encrypted-backups.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md
+2. deploy/scripts/backup.sh, restore.sh, lib.sh, rollback.sh, migrate.sh (how they call backup and restore)
+3. docs/runbooks/backup-restore.md, deploy/env/staging-like/.env.example, deploy/env/production/production.env.example
+
+DELIVERABLES (exact)
+1. deploy/scripts/backup.sh: when NXERP_BACKUP_AGE_RECIPIENT is set, after the existing verification create <backup-dir>.tar.age with `tar -C <backup-dir> -cf - . | age -r "$NXERP_BACKUP_AGE_RECIPIENT" -o <backup-dir>.tar.age`, write its SHA-256 to <backup-dir>.tar.age.sha256, and delete the plaintext directory ONLY when NXERP_BACKUP_DELETE_PLAINTEXT=1. Fail clearly if `age` is missing. Document both variables in the script header. The last line printed on stdout must stay the path other scripts capture (print the .tar.age path when encryption is on and the plaintext is deleted).
+2. deploy/scripts/restore.sh: accept a path ending in .tar.age. Then require NXERP_BACKUP_AGE_IDENTITY (path to the private key file), verify the .sha256 file, decrypt into a mode-700 temporary directory, continue exactly as for a plain directory (checksums, safety backup, maintenance mode, bench restore), and remove the temporary directory in a trap even on failure. Plain directories behave as before.
+3. deploy/env/staging-like/.env.example and deploy/env/production/production.env.example: add NXERP_BACKUP_AGE_RECIPIENT, NXERP_BACKUP_AGE_IDENTITY (path only), NXERP_BACKUP_DELETE_PLAINTEXT as commented lines with explanations and NO values.
+4. docs/runbooks/backup-restore.md: add "Encrypted backups" (generate a key pair with age-keygen, where the private key must live: offline, two copies, never on the host that holds the backups) and "Restore drill" (steps, what to record).
+5. docs/PROGRESS.md entry.
+
+TESTS TO RUN
+- `bash -n` and `shellcheck` (if installed) on both scripts.
+- A script-level test with a fake backup directory (no Docker): create a directory with dummy files and a SHA256SUMS file, run the encryption branch with a throwaway age key pair generated in a temporary directory, then run the decryption branch up to (not including) the bench call, and show the decrypted files are identical. If `age` is not installed, mark UNVERIFIED with the exact commands.
+- If Docker is available: backup.sh then restore.sh against the DEV stack into a scratch compose project (NXERP_COMPOSE_PROJECT=nxerp-scratch), then deploy/scripts/healthcheck.sh. Quote results.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-1-user-actions.md: install age, generate and store the key pair, take the production backup copy, schedule the nightly job, run the restore drill (blueprint Phase 1 steps 1.2, 1.3, 1.9, 1.10).
+
+DO NOT WAIT FOR APPROVAL. Report: files changed, test output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 1C: decision record and measurement templates
+
+**Run after:** 1A and 1B. **Produces:** `ADR-008` (Proposed), `measurements.md` template.
+
+```prompt
+OBJECTIVE
+Phase 1, prompt 1C of the NXERP isolation plan: write the decision record and the template where the measured facts will be recorded. Documentation only. Branch name: phase-1c/decision-record.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Part 2 Sections 1, 2 and 6; Appendix U1-U14; assumptions A1-A7)
+3. docs/adr/ADR-002-version-matrix.md and ADR-003-access-model.md (copy their format and tone), docs/adr/README.md
+
+DELIVERABLES (exact)
+1. docs/adr/ADR-008-application-isolation.md (NEW): status Proposed; sections Context, Decision, Consequences, Alternatives rejected, Assumptions A1-A7 each marked "owner to confirm", Open questions (hosting, data classification, compliance, customers on the identity site). Add it to docs/adr/README.md.
+2. docs/architecture-isolation/measurements.md (NEW): headings U2 to U5 and U9, each with the exact command from the blueprint appendix, and an empty results table with columns: date, database touched, redacted output, interpretation. Leave results empty: a human fills them. Add a top line "Database touched: [fill in]" and a Phase 2 section "Tests T1 to T6" with an empty table.
+3. docs/architecture-isolation/phase-1-user-actions.md: make sure it lists, in order, the 11 human steps of blueprint Phase 1 section 3, each with its command (copy them; replace secrets with placeholders).
+4. docs/PROGRESS.md entry for Phase 1.
+
+TESTS TO RUN
+- Markdown only: check every path cited exists (`ls`) or is marked NEW; run `python -I scripts/check_architecture.py` to prove nothing else changed.
+
+USER-ACTION-REQUIRED
+The decisions themselves: you must confirm or change A1 to A7 in the ADR and mark it Accepted. Write that as the first item in phase-1-user-actions.md.
+
+DO NOT WAIT FOR APPROVAL. Report: files, UNVERIFIED items.
 ```
 
 ### 3. What I must do myself
@@ -735,6 +966,17 @@ None.
 
 ### 1. Goal, completion criteria and risks
 
+**Phase 2 at a glance**
+
+| | |
+| --- | --- |
+| **Outcome** | Three empty, separate sites (identity, ERPNext, Helpdesk), two database servers, private networks and one edge proxy exist and pass the isolation tests |
+| **Claude Code does** | 3 prompts: database servers and networks; the app stack template and `stack.sh`; edge proxy, isolation tests and docs |
+| **You do** | 8 steps: DNS, firewall, certificates, secret files, start database servers, create sites, start the edge, run tests T1 to T6 |
+| **Exit test** | T1 to T6 pass on the new environments; the old stack still passes `healthcheck.sh` |
+| **Touches live?** | no: the new environments are empty and run beside the old one |
+| **Rollback** | stop the new projects; remove DNS records |
+
 **Goal:** stand up three **empty** stacks (`id`, `erp`, `hd`), two MariaDB instances (standard and restricted) and one edge proxy, so the isolation controls can be tested before any data moves. The old stack keeps running untouched.
 
 | Done when | Evidence |
@@ -747,11 +989,17 @@ None.
 
 **Risks:** Docker adds each service name as an alias on every network it joins, so identical names (`backend`) on a shared network collide: the stack file must give unique aliases (the prompt says how). One image serving three stacks is assumed (Appendix U12): if Frappe loads an app's hooks on a site that does not have it installed, a build change is needed. A host-scoped database account depends on the Docker subnet you choose.
 
-### 2. Prompt to paste into Claude Code
+### 2. Prompts to paste into Claude Code
+
+Three prompts, run in order. The three are separate because each produces files you can test on its own.
+
+#### Prompt 2A: the two database servers and their private networks
+
+**Run after:** Phase 1 done. **Produces:** `db.compose.yaml` and its env template.
 
 ```prompt
 OBJECTIVE
-Phase 2 of the NXERP isolation plan: build the isolated deployment files (empty stacks, two MariaDB tiers, networks, edge proxy). Do not touch the existing staging-like stack or anything in apps/. Branch: phase-2/isolated-stacks (from the branch that contains Phase 1, or the current branch).
+Phase 2, prompt 2A of the NXERP isolation plan: define the two MariaDB servers (standard and restricted) on private Docker networks. Do not touch the existing staging-like stack or anything under apps/. Branch name: phase-2a/database-tiers (from the branch that contains Phase 1, or the current branch).
 
 SAFETY (applies to everything below)
 - Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
@@ -764,34 +1012,111 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2 and 4, Phase 2, Appendix)
-2. deploy/docker/compose/staging-like/compose.yaml and nginx.conf.template (the pattern to copy), deploy/docker/entrypoint.sh, deploy/docker/Dockerfile, deploy/docker/install_apps.sh
-3. deploy/scripts/lib.sh, healthcheck.sh, deploy.sh, backup.sh, restore.sh (they are parameterised by NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES, NXERP_EXPECT_APPS: reuse, do not fork them)
-4. docs/runbooks/deploy.md, .github/workflows/ci.yml (the `docker compose config -q` step with dummy env)
+1. CLAUDE.md, docs/PROGRESS.md
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 2.3, 2.4, 2.10; Phase 2)
+3. deploy/docker/compose/staging-like/compose.yaml (copy the mariadb service: image variable, command flags, healthcheck, env style), deploy/env/staging-like/.env.example, deploy/versions.env
 
-DELIVERABLES (exact; this is the fixed design, implement it as written)
-- Directory deploy/docker/compose/isolated/ (NEW) with: db.compose.yaml, stack.compose.yaml, edge.compose.yaml, edge/nginx.conf.template, README.md.
-- db.compose.yaml, project name nxerp-db: services mariadb-standard and mariadb-restricted (image ${MARIADB_IMAGE:-mariadb:11.8}, same command flags and healthcheck as staging-like), separate volumes, root passwords from NXERP_DB_ROOT_PASSWORD_STANDARD and NXERP_DB_ROOT_PASSWORD_RESTRICTED (required). Two user-defined networks named nxerp-db-standard and nxerp-db-restricted, both `internal: true`, with fixed ipam subnets 172.30.10.0/24 and 172.30.20.0/24 (make the subnets variables with those defaults). No ports published.
-- stack.compose.yaml (one file, instantiated three times by project name nxerp-id, nxerp-erp, nxerp-hd): copy of staging-like WITHOUT mariadb and proxy. Services: configurator, create-site (profile init), backend, websocket, queue-worker, scheduler, redis-cache, redis-queue. Variables: NXERP_STACK (id|erp|hd), NXERP_SITE, NXERP_DB_HOST (mariadb-standard or mariadb-restricted), NXERP_DB_NETWORK (nxerp-db-standard or nxerp-db-restricted), NXERP_DB_USER_SCOPE (for example 172.30.10.%), NXERP_STACK_APPS (space-separated app list to install, in order).
-  * Networks: default (own project network); `db` = external network ${NXERP_DB_NETWORK} joined ONLY by configurator, create-site, backend, queue-worker, scheduler (websocket and redis do not join it); `api` = external network nxerp-api joined ONLY by backend.
-  * Unique aliases (Compose adds the service name as an alias on every network, which would collide on shared networks): give backend the alias ${NXERP_STACK}-backend on the default and api networks, and websocket the alias ${NXERP_STACK}-websocket on the default network.
-  * create-site: like staging-like but install only $NXERP_STACK_APPS, pass --mariadb-user-host-login-scope "$NXERP_DB_USER_SCOPE", then set-config host_name from NXERP_PUBLIC_URL, `bench use`. The DB root password is given ONLY to create-site (never to a long-running service).
-  * Add security_opt no-new-privileges to the shared anchor. Do not publish any port.
-- edge.compose.yaml, project nxerp-edge: one nginx service publishing 127.0.0.1:${NXERP_EDGE_PORT:-8080}:8080, joined to the external networks nxerp-id_default, nxerp-erp_default and nxerp-hd_default. edge/nginx.conf.template: one server block per host (id.${NXERP_DOMAIN}, erp.${NXERP_DOMAIN}, hd.${NXERP_DOMAIN}) proxying to <stack>-backend:8000 and /socket.io to <stack>-websocket:9000, pinning X-Frappe-Site-Name to that stack's site (same headers as staging-like/nginx.conf.template), and in every server block return 404 for ~ ^/api/method/(nxerp\.federation|nxerp\.bridge|helpdesk\.integrations\.erpnext\.events)\. so peer-only endpoints are never public.
-- deploy/env/isolated/ (NEW): db.env.example, edge.env.example (NXERP_DOMAIN, NXERP_EDGE_PORT, optional NXERP_LEGACY_HOST), id.env.example, erp.env.example, hd.env.example with CHANGE_ME placeholders and comments only (no secrets). Ensure the real *.env files are git-ignored (the root .gitignore already ignores .env and .env.*; verify with `git check-ignore`).
-- deploy/scripts/stack.sh (NEW): usage `stack.sh <id|erp|hd|db|edge> <up|down|ps|logs|create-site|bench ARGS...|health|backup>`; it sets NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT (nxerp-<stack>), NXERP_ENV_FILES (deploy/env/isolated/<stack>.env), NXERP_SERVICE=backend and NXERP_EXPECT_APPS per stack (id: "frappe nxerp"; erp: "frappe payments erpnext nxerp"; hd: "frappe telephony helpdesk nxerp") and then calls docker compose or the existing deploy/scripts/*.sh. Make `down` refuse `-v` unless NXERP_ALLOW_DESTROY=1.
-- scripts/isolation_audit.sh (from Phase 1; if absent create it): add subcommands `cross-read` (as one stack's account try SELECT and DELETE ... WHERE 1=0 on another stack's database and expect error 1142 or 1044), `reach` (from a stack backend try TCP to the other stacks' databases and Redis and expect failure), `hostnames`. PASS/FAIL, never print secrets.
-- docs/runbooks/deploy.md: add a section "Isolated stacks" pointing to deploy/docker/compose/isolated/README.md. .github/workflows/ci.yml: add `docker compose config -q` for the three new compose files with dummy env, in the same style as the existing step. Do not change any other job.
+DELIVERABLES (exact)
+1. deploy/docker/compose/isolated/db.compose.yaml (NEW), project name nxerp-db: services mariadb-standard and mariadb-restricted (image ${MARIADB_IMAGE:-mariadb:11.8}, same command flags and healthcheck as staging-like), separate named volumes, root passwords from NXERP_DB_ROOT_PASSWORD_STANDARD and NXERP_DB_ROOT_PASSWORD_RESTRICTED (both required, `:?` syntax), `security_opt: no-new-privileges`. Two user-defined networks named nxerp-db-standard and nxerp-db-restricted, both `internal: true`, with fixed ipam subnets taken from variables NXERP_DB_SUBNET_STANDARD (default 172.30.10.0/24) and NXERP_DB_SUBNET_RESTRICTED (default 172.30.20.0/24). Publish NO ports.
+2. deploy/env/isolated/db.env.example (NEW): the variables above with CHANGE_ME placeholders and comments only.
+3. deploy/docker/compose/isolated/README.md (NEW): a section "Database tiers" explaining which stack uses which server, why the networks are internal, and how to check them.
+4. Confirm the real env files are git-ignored: run `git check-ignore -v deploy/env/isolated/db.env` and quote the rule (the root .gitignore ignores .env and .env.*).
+5. docs/PROGRESS.md entry.
 
 TESTS TO RUN
-- `docker compose -f <each new file> config -q` with dummy env values; `bash -n` and `shellcheck` on stack.sh and isolation_audit.sh; `python -I scripts/check_architecture.py`.
-- If Docker is available: start nxerp-db, create the three stacks with throwaway passwords on a DEV machine, run `stack.sh <stack> bench list-apps`, then `scripts/isolation_audit.sh cross-read reach hostnames`. Quote results. Also settle Appendix U12: with ONE image, confirm the erp site does not load Helpdesk hooks (frappe.get_hooks on the erp site shows no "helpdesk" entries) and say so.
-- If Docker is not available mark all runtime tests UNVERIFIED with exact commands.
+- `docker compose -f deploy/docker/compose/isolated/db.compose.yaml config -q` with dummy env values.
+- If Docker is available on a DEV machine: `docker compose -p nxerp-db --env-file <dummy env> -f deploy/docker/compose/isolated/db.compose.yaml up -d`, wait healthy, then `docker network inspect nxerp-db-restricted --format '{{.Internal}}'` (expect true) and `docker ps --format '{{.Names}} {{.Ports}}'` (expect no published port), then tear down with `down -v` (DEV only). Otherwise mark UNVERIFIED with these commands.
 
-USER-ACTION-REQUIRED (write docs/architecture-isolation/phase-2-user-actions.md)
-Host, DNS A records, TLS certificates and host reverse proxy, firewall, generating secrets, creating the env files, first start of the DB tier and stacks, running the tests on the real host. Use the blueprint's Phase 2 section 3 as the source.
+USER-ACTION-REQUIRED
+Create docs/architecture-isolation/phase-2-user-actions.md with a heading for this prompt: creating the real db.env with generated passwords and starting the database servers (blueprint Phase 2 steps 2.4 and 2.5).
 
-DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), UNVERIFIED items.
+DO NOT WAIT FOR APPROVAL. Report: files, command output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 2B: the app stack template and the `stack.sh` command
+
+**Run after:** 2A. **Produces:** `stack.compose.yaml`, three env templates, `stack.sh`.
+
+```prompt
+OBJECTIVE
+Phase 2, prompt 2B of the NXERP isolation plan: one reusable app stack file, instantiated three times (identity, erp, hd), plus a single command to drive it. Do not change the existing staging-like stack. Branch name: phase-2b/stack-template (from the branch containing 2A, or the current branch).
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.3 to 2.5; Phase 2)
+3. deploy/docker/compose/staging-like/compose.yaml (the pattern to copy: shared anchor, configurator, create-site with profile init, backend, websocket, queue-worker, scheduler, redis), deploy/docker/entrypoint.sh, deploy/docker/install_apps.sh
+4. deploy/scripts/lib.sh, healthcheck.sh, deploy.sh, backup.sh, restore.sh (they are parameterised by NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES, NXERP_SERVICE, NXERP_EXPECT_APPS: reuse them, do not fork them)
+
+DELIVERABLES (exact)
+1. deploy/docker/compose/isolated/stack.compose.yaml (NEW): a copy of the staging-like file WITHOUT mariadb and WITHOUT proxy, instantiated per project (nxerp-id, nxerp-erp, nxerp-hd). Variables: NXERP_STACK (id, erp or hd), NXERP_SITE, NXERP_DB_HOST, NXERP_DB_NETWORK (nxerp-db-standard or nxerp-db-restricted), NXERP_DB_USER_SCOPE (for example 172.30.10.%), NXERP_STACK_APPS (space-separated apps to install, in order), NXERP_IMAGE_TAG.
+   - Networks: the default project network; `db` = external network ${NXERP_DB_NETWORK}, joined ONLY by configurator, create-site, backend, queue-worker, scheduler; `api` = external network nxerp-api, joined ONLY by backend.
+   - Unique aliases (Compose adds the service name as an alias on every network, which would collide on shared networks): give backend the alias ${NXERP_STACK}-backend on the default and api networks, and websocket the alias ${NXERP_STACK}-websocket on the default network.
+   - create-site: like staging-like, but install only $NXERP_STACK_APPS, pass --mariadb-user-host-login-scope "$NXERP_DB_USER_SCOPE", then set-config host_name from NXERP_PUBLIC_URL and `bench use`. The DB root password is given ONLY to create-site, never to a long-running service.
+   - `security_opt: no-new-privileges` on the shared anchor. Publish no port.
+2. deploy/env/isolated/id.env.example, erp.env.example, hd.env.example (NEW): CHANGE_ME placeholders and comments only; sensible defaults for NXERP_STACK, NXERP_DB_HOST (mariadb-standard for id and hd, mariadb-restricted for erp), NXERP_DB_NETWORK, NXERP_DB_USER_SCOPE, NXERP_STACK_APPS (id: nxerp; erp: payments erpnext nxerp; hd: telephony helpdesk nxerp).
+3. deploy/scripts/stack.sh (NEW): usage `stack.sh <id|erp|hd|db|edge> <up|down|ps|logs|create-site|bench ARGS...|health|backup>`. It sets NXERP_COMPOSE_FILE (stack.compose.yaml, db.compose.yaml or edge.compose.yaml), NXERP_COMPOSE_PROJECT (nxerp-<stack>), NXERP_ENV_FILES (deploy/env/isolated/<stack>.env), NXERP_SERVICE=backend and NXERP_EXPECT_APPS (id: "frappe nxerp"; erp: "frappe payments erpnext nxerp"; hd: "frappe telephony helpdesk nxerp"), then calls docker compose or the existing deploy/scripts/*.sh. `down` must refuse `-v` unless NXERP_ALLOW_DESTROY=1. `bench ARGS` runs bench for the stack's site through lib.sh. Support an optional NXERP_PASSTHROUGH variable: names of environment variables to forward into `bench execute` (names only, never values on the command line).
+4. docs/PROGRESS.md entry.
+
+TESTS TO RUN
+- `docker compose -f deploy/docker/compose/isolated/stack.compose.yaml config -q` for each of the three env files with dummy values; `bash -n` and `shellcheck` on stack.sh.
+- If Docker is available on a DEV machine: start nxerp-db (2A), create `nxerp-api` (`docker network create nxerp-api`), create the three sites with throwaway passwords, run `deploy/scripts/stack.sh <stack> bench list-apps` per stack and compare with the expected lists. Settle blueprint Appendix U12: with ONE image, show that the erp site does not load Helpdesk hooks and say so. Quote results; tear down with NXERP_ALLOW_DESTROY=1 (DEV only). Otherwise mark UNVERIFIED with these commands.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-2-user-actions.md: creating the real id/erp/hd env files and the nxerp-api network, creating the sites, checking list-apps (blueprint Phase 2 steps 2.4 and 2.6).
+
+DO NOT WAIT FOR APPROVAL. Report: files, command output (redacted), U12 result, UNVERIFIED items.
+```
+
+#### Prompt 2C: edge proxy, isolation tests and runbook
+
+**Run after:** 2B. **Produces:** `edge.compose.yaml`, nginx template, extra audit tests, docs.
+
+```prompt
+OBJECTIVE
+Phase 2, prompt 2C of the NXERP isolation plan: the single edge proxy that routes by host name, the isolation tests T1 to T6 as a script, and the operator documentation. Branch name: phase-2c/edge-and-tests (from the branch containing 2B, or the current branch).
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 3.3 tests T1-T6; Phase 2)
+3. deploy/docker/compose/staging-like/nginx.conf.template and compose.yaml (the proxy service), deploy/docker/compose/isolated/ (from 2A and 2B), scripts/isolation_audit.sh (from Phase 1), docs/runbooks/deploy.md, .github/workflows/ci.yml (the step that runs `docker compose config -q` with dummy env)
+
+DELIVERABLES (exact)
+1. deploy/docker/compose/isolated/edge.compose.yaml (NEW), project nxerp-edge: one nginx service publishing only 127.0.0.1:${NXERP_EDGE_PORT:-8080}:8080, joined to the external networks nxerp-id_default, nxerp-erp_default and nxerp-hd_default. `security_opt: no-new-privileges`.
+2. deploy/docker/compose/isolated/edge/nginx.conf.template (NEW): one server block per host (id.${NXERP_DOMAIN}, erp.${NXERP_DOMAIN}, hd.${NXERP_DOMAIN}) proxying to <stack>-backend:8000 and /socket.io to <stack>-websocket:9000, pinning X-Frappe-Site-Name to that stack's site (same headers as staging-like/nginx.conf.template). In EVERY server block return 404 for paths matching ~ ^/api/method/(nxerp\.federation|nxerp\.bridge|helpdesk\.integrations\.erpnext\.events)\. so app-to-app endpoints are never public. HTTP only (TLS is done by the host).
+3. deploy/env/isolated/edge.env.example (NEW): NXERP_DOMAIN, NXERP_EDGE_PORT, optional NXERP_LEGACY_HOST, CHANGE_ME style, no secrets.
+4. scripts/isolation_audit.sh: add subcommands `cross-read` (as one stack's database account try SELECT and `DELETE ... WHERE 1=0` on another stack's database; PASS only on error 1142 or 1044), `reach` (from a stack's backend try a TCP connection to the other stacks' database and Redis hosts; PASS only on failure), `hostnames` (curl /api/method/ping for each host through the edge; PASS on pong), and `all`. PASS/FAIL lines; never print secrets.
+5. docs/runbooks/deploy.md: add "Isolated stacks" pointing to deploy/docker/compose/isolated/README.md. deploy/docker/compose/isolated/README.md: add "Edge proxy" and "Starting order" (db, nxerp-api network, stacks, edge).
+6. .github/workflows/ci.yml: add `docker compose config -q` for the new compose files with dummy env, in the same style as the existing step. Change no other job. (State plainly that no workflow has ever run on GitHub.)
+7. docs/PROGRESS.md entry.
+
+TESTS TO RUN
+- `docker compose config -q` for edge.compose.yaml; `nginx -t` on the rendered template if nginx or the nginx image is available (render with envsubst for the three variables); `bash -n` and `shellcheck` on the audit script.
+- If Docker is available on a DEV machine: bring everything up with throwaway passwords and domain `localhost` (names like id.localhost resolve to your own machine), run `scripts/isolation_audit.sh all`, and quote the output. Otherwise mark UNVERIFIED with the commands.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-2-user-actions.md: DNS records, firewall, host nginx and certificates, starting the edge, running the tests on the real host (blueprint Phase 2 steps 2.1 to 2.3, 2.7, 2.8).
+
+DO NOT WAIT FOR APPROVAL. Report: files, command output (redacted), UNVERIFIED items.
 ```
 
 ### 3. What I must do myself
@@ -945,11 +1270,20 @@ None.
 **How to verify the phase worked:** `list-apps` per stack matches the expected list; T1 to T6 pass; `docker ps` shows one published port (loopback edge); the old stack still passes `deploy/scripts/healthcheck.sh`.
 **How to roll back:** `deploy/scripts/stack.sh edge down`, then each stack and the DB tier `down` (without `-v` they keep data, which is empty anyway); remove DNS records and the host nginx file if you abandon the plan. The old stack never changed, so users are unaffected. Reverting the code does not delete Docker volumes or networks: remove them with `docker volume rm` and `docker network rm` after confirming they hold no data you need.
 
----
-
 ## Phase 3: Identity site and login federation
 
 ### 1. Goal, completion criteria and risks
+
+**Phase 3 at a glance**
+
+| | |
+| --- | --- |
+| **Outcome** | The user signs in once at the identity site; the app sites accept that login; an access grant given on the identity site reaches the app site; the existing gate keeps enforcing on each site |
+| **Claude Code does** | 4 prompts: a spike that proves the login flow; registry, routing and login page; grant provisioning; setup helpers, docs and lockout safety |
+| **You do** | 9 steps: read the spike, set site roles, service users and keys, register app sites, OAuth clients, Social Login Keys, test SSO, switch off local login last, test revocation |
+| **Exit test** | T7 and T8 pass on staging; the existing `nxerp` tests pass with the new setting unset; the 35 hostile redirect payloads plus new ones are still refused |
+| **Touches live?** | no: staging only, and everything is off unless `nxerp_site_role` is set |
+| **Rollback** | unset `nxerp_site_role`; re-enable local login; revert code |
 
 **Goal:** the user signs in once at the identity site `id`; the app sites accept that login; grants given on `id` reach the app sites; the existing gate keeps enforcing on each site. Everything is **off by default**: a site without the new setting `nxerp_site_role` behaves exactly as today, so merging the code changes nothing on the live stack.
 
@@ -963,11 +1297,17 @@ None.
 
 **Risks:** open redirect through the origin allowlist; lockout when local login is disabled before SSO works; drift between `id` and app users; the userinfo-only flow (no JWKS) and role mapping are unproven until the spike.
 
-### 2. Prompt to paste into Claude Code
+### 2. Prompts to paste into Claude Code
+
+Four prompts, run in order. **3A is a spike and writes no product code**: it proves the login flow before anything is built on it. If 3A says the flow cannot work, stop and replan.
+
+#### Prompt 3A: spike, prove the login flow on the pinned Frappe
+
+**Run after:** Phase 2 environments exist, or any DEV bench with two throwaway sites. **Produces:** `spike-federation.md` only.
 
 ```prompt
 OBJECTIVE
-Phase 3 of the NXERP isolation plan: build login federation and grant provisioning in the platform app, default-off. Branch: phase-3/federation (from the branch containing Phases 1-2, or the current branch).
+Phase 3, prompt 3A of the NXERP isolation plan: a spike that proves, on the pinned Frappe v16.53.0, how login between two sites really works. Write findings only; write no product code. Branch name: phase-3a/federation-spike.
 
 SAFETY (applies to everything below)
 - Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
@@ -980,44 +1320,164 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2, 4, 5; Phase 3; Appendix)
-2. docs/adr/ADR-003-access-model.md, ADR-003-amendment-1.md, ADR-004-route-map.md, ADR-004-amendment-1.md, ADR-005-code-placement-and-dependency-rules.md, docs/architecture/routes.md, adding-an-app.md, docs/runbooks/login-recovery.md
-3. apps/nxerp_platform/nxerp/: hooks.py, registry.py, access.py, enforcement.py, guard.py, routing.py, launcher.py, install.py, api/access.py, www/login.py, www/login.html, www/nxerp/go.py, www/nxerp/apps.py, patches.txt, patches/create_access_roles.py, tests/test_scaffold.py, test_registry.py, test_routing.py, test_unified_experience.py, tests/utils.py, tests/world.py
+1. CLAUDE.md, docs/PROGRESS.md
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.5 and 3; Phase 3)
+3. In the bench (apps/frappe at v16.53.0): frappe/integrations/oauth2.py, oauth2_logins.py, frappe/utils/oauth.py, frappe/integrations/doctype/social_login_key/, oauth_client/, oauth_settings/, frappe/www/login.py, frappe/core/doctype/system_settings/system_settings.json, frappe/integrations/doctype/webhook/
+4. docs/runbooks/login-recovery.md
+
+DELIVERABLES (exact)
+docs/architecture-isolation/spike-federation.md (NEW): on a DEV bench with two throwaway sites (an identity site and an app site; never a restored production copy) answer each question with the commands you ran and redacted outputs:
+ (a) the exact fields and values of an OAuth Client and a Social Login Key of provider "Frappe" that make the authorization-code flow work end to end;
+ (b) what happens for a user that does not exist on the app site with Sign ups set to Deny and to Allow;
+ (c) whether any role or claim from the provider is mapped to roles (read login_oauth_user in frappe/utils/oauth.py);
+ (d) what System Settings.disable_user_pass_login does to /login, /api/method/login and the login page;
+ (e) the scope of the sid cookie (host-only or domain);
+ (f) whether the Webhook DocType supports custom headers and how the signature header is built;
+ (g) whether ID-token verification is needed or userinfo is enough (no JWKS was found in oauth2.py);
+ (h) the exact error shown when a user is not enabled on the app site.
+If the flow cannot work with userinfo only, say so and propose the smallest alternative. End with a table: question, answer, evidence (command or file path and line).
+
+TESTS TO RUN
+The spike itself is the test: every answer needs a command and its output. If no DEV bench is available, write the document with every answer marked UNVERIFIED and the exact commands to run.
+
+USER-ACTION-REQUIRED
+If the spike needs a bench you cannot run, write docs/architecture-isolation/phase-3-user-actions.md with the commands to run it and what to send back.
+
+DO NOT WAIT FOR APPROVAL. Report: the table of answers, UNVERIFIED items.
+```
+
+#### Prompt 3B: app registry, safe routing and the login page
+
+**Run after:** 3A confirms the flow. **Produces:** origin-aware registry, the redirect allowlist, `NXERP Peer`, SSO button.
+
+```prompt
+OBJECTIVE
+Phase 3, prompt 3B of the NXERP isolation plan: teach the platform app about app origins, allow cross-site redirects ONLY to exact registered origins, and show an SSO button on app sites. Everything is off unless the new site setting nxerp_site_role is set; with it unset the platform must behave exactly as today. Branch name: phase-3b/registry-routing.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/spike-federation.md (from 3A; if absent, use the blueprint Section 2.5)
+2. docs/adr/ADR-003-access-model.md, ADR-004-route-map.md, ADR-004-amendment-1.md, ADR-005-code-placement-and-dependency-rules.md, docs/architecture/routes.md
+3. apps/nxerp_platform/nxerp/registry.py, routing.py, launcher.py, install.py, www/login.py, www/login.html, www/nxerp/go.py, www/nxerp/apps.py, tests/test_registry.py, test_routing.py, test_unified_experience.py, tests/utils.py
 4. scripts/check_architecture.py (apps never import each other; nxerp must not import erpnext or helpdesk)
 
-STEP 0: SPIKE (do first, write docs/architecture-isolation/spike-federation.md)
-On a DEV bench with two throwaway sites (an identity site and an app site; never a restored production copy) answer, with commands and redacted outputs, from the pinned Frappe v16.53.0 source in the bench (apps/frappe): (a) the exact fields and values of an OAuth Client and a Social Login Key of provider "Frappe" that make the authorization-code flow work (frappe/integrations/oauth2.py, oauth2_logins.py, utils/oauth.py); (b) what happens for an unknown user with sign_ups Deny and Allow; (c) whether any role or claim from the provider is mapped to roles (read frappe/utils/oauth.py: login_oauth_user); (d) what System Settings.disable_user_pass_login does to /login, /api/method/login and the login page; (e) cookie scope (host-only?) for sid; (f) whether the Webhook DocType supports custom headers. If the flow cannot work with userinfo only (no JWKS), say so and propose the smallest alternative. Everything below assumes the spike confirms the flow; if not, record the deviation and adapt.
-
-DELIVERABLES (exact; this is the fixed design, implement it as written)
-- New site config key `nxerp_site_role` with values "identity" or "app". Unset = current behaviour, unchanged (prove with the existing test suite). Follow the naming and style of existing keys nxerp_keep_desk_root, nxerp_stock_login.
-- registry.py: add `origin: str = ""` to AppEntry; add `active_entries()` returning installed entries on app/unset sites and, on an identity site, every entry that has an enabled NXERP Peer record; add `allowed_origins()` (exact origins from enabled NXERP Peer records). Keep installed_entries() semantics for unset sites. Do not import any other app.
-- routing.py safe_target: keep refusing every scheme, host, `//`, backslash and control character, EXCEPT an absolute https URL (http only when conf developer_mode) whose origin is exactly in allowed_origins(). Keep all existing tests green and add cross-origin cases (userinfo `https://evil.test@id.<domain>`, `https://id.<domain>.evil.test`, port tricks, mixed case, trailing dot, unicode homoglyph, `javascript:`).
-- launcher.py / www/nxerp/go.py / www/nxerp/apps.py: on an identity site tiles and router targets use the app's origin plus its route.
-- New DocType `NXERP Peer` (module "NXERP Platform", under apps/nxerp_platform/nxerp/nxerp_platform/doctype/nxerp_peer/): fields app_key (Data, unique), origin (Data, browser URL), internal_url (Data, server-to-server URL, for example http://hd-backend:8000), site_name (Data, sent as X-Frappe-Site-Name), api_key (Data), api_secret (Password), webhook_secret (Password), enabled (Check). System Manager only. Passwords are read only with get_decrypted_password.
-- New DocType `NXERP Provisioning Outbox`: user, app_key, action (Enable/Disable), status (Pending/Sent/Failed), attempts, last_error (never store tokens), idempotency_key (unique). Created in on_update of User (hooks.py doc_events["User"]["on_update"] = "nxerp.federation.outbox.on_user_change") when enabled flag or an NXERP Access role changes, only when nxerp_site_role == "identity".
-- nxerp/federation/ package (NEW): outbox.py (on_user_change, process: send due rows with exponential backoff, mark Sent/Failed, called by scheduler_events "all" and enqueued after commit), reconcile.py (run: page through each peer's list_provisioned, diff against identity grants, fix toward identity, log counts, run daily via scheduler_events "daily"), api.py (below), setup.py (idempotent helpers configure_identity_site and configure_app_site for tests and dev; they read secrets only from environment variables, never from arguments, and never print them).
-- New roles via patch nxerp/patches/create_federation_roles.py (idempotent, listed in patches.txt under [post_model_sync]): "NXERP Provisioner" (desk_access 0, is_custom 1). Provisioning API calls use `Authorization: token <key>:<secret>` and header `X-Frappe-Site-Name`.
-- Login on app sites: www/login.py and login.html show a single "Sign in with NXERP" button (the Social Login Key redirect) when nxerp_site_role == "app"; identity and unset sites unchanged. Never set disable_user_pass_login from code.
-- Hard rules for provisioning on an app site: create users with send_welcome_email=0 and no password; add or remove ONLY the role "NXERP Access: <app>" of the app the site owns; refuse Administrator, Guest and any attempt to grant System Manager; disable, never delete; every call is idempotent by idempotency_key; every denial is logged through nxerp/audit.py.
-- tests/test_scaffold.py pins the exact hook set: update it deliberately for the new doc_events and scheduler_events and say why in the commit.
-
-ENDPOINTS TO CREATE (all in apps/nxerp_platform/nxerp/federation/api.py, whitelisted, POST/GET as stated, NOT allow_guest; role NXERP Provisioner required, checked server-side)
-1. nxerp.federation.api.provision_user (POST): email, full_name, enabled=1, user_type ("System User" or "Website User"), app_key, grant=1, idempotency_key -> {"user", "created", "enabled", "app_access"}
-2. nxerp.federation.api.deprovision_user (POST): email, idempotency_key -> {"user", "enabled": false}
-3. nxerp.federation.api.list_provisioned (GET): after (email cursor, optional), limit (max 200) -> {"users": [{"email","enabled","user_type","apps":[...]}], "next": cursor or null}
-ENDPOINTS TO MODIFY: nxerp.api.access.set_app_access (POST: also enqueue provisioning on identity sites; add "provisioning": "queued" to the response), frappe.apps.get_apps override nxerp.launcher.get_apps, /nxerp/go, /nxerp/apps, /login.
+DELIVERABLES (exact)
+1. New site config key nxerp_site_role with values "identity" or "app". Unset = current behaviour. Follow the naming and style of the existing keys nxerp_keep_desk_root and nxerp_stock_login.
+2. New DocType "NXERP Peer" (module "NXERP Platform") under apps/nxerp_platform/nxerp/nxerp_platform/doctype/nxerp_peer/ (the three files __init__.py, nxerp_peer.json, nxerp_peer.py): fields app_key (Data, unique), origin (Data, the browser URL), internal_url (Data, the server-to-server URL, for example http://hd-backend:8000), site_name (Data), api_key (Data), api_secret (Password), webhook_secret (Password), enabled (Check). System Manager only. Passwords are read only with get_decrypted_password.
+3. registry.py: add `origin: str = ""` to AppEntry; add `active_entries()` (installed entries on app and unset sites; on an identity site every entry that has an enabled NXERP Peer) and `allowed_origins()` (exact origins from enabled NXERP Peer records). Keep installed_entries() unchanged for unset sites. Do not import any other app.
+4. routing.py safe_target: keep refusing every scheme, host, `//`, backslash and control character, EXCEPT an absolute https URL (http only when conf developer_mode) whose origin is EXACTLY in allowed_origins().
+5. launcher.py, www/nxerp/go.py, www/nxerp/apps.py: on an identity site, tiles and router targets use the app's origin plus its route.
+6. www/login.py and www/login.html: when nxerp_site_role == "app" show a single "Sign in with NXERP" button (the Social Login Key redirect). Identity and unset sites unchanged. Never set disable_user_pass_login from code.
+7. Tests: extend test_registry.py and test_routing.py (keep ALL existing hostile payloads, add cross-origin cases: userinfo `https://evil.test@id.example.test`, `https://id.example.test.evil.test`, port tricks, mixed case, trailing dot, a unicode look-alike, `javascript:`); extend test_unified_experience.py for the identity-site tiles. Update apps/nxerp_platform/nxerp/tests/test_scaffold.py only if a hook changed (none should in this prompt).
+8. docs/architecture/routes.md: document the cross-origin rule. docs/PROGRESS.md entry.
 
 TESTS TO RUN (dev site only)
-- bench --site <dev-site> run-tests --app nxerp  (all existing tests must pass with nxerp_site_role unset)
-- New tests/test_federation.py: idempotent provision, deprovision never deletes, Administrator and System Manager refused, wrong-role token refused (401/403), outbox retry and no secret in last_error, reconcile fixes drift, nothing happens when nxerp_site_role is unset. Extend test_registry.py and test_routing.py as designed.
-- ruff check and ruff format --check (config in pyproject.toml), bandit if the repo uses it, python -I scripts/check_architecture.py
-If no dev site is available, mark runtime tests UNVERIFIED with the exact commands and still write the code and tests.
+- `bench --site <dev-site> run-tests --app nxerp`: every existing test must pass with nxerp_site_role unset.
+- ruff check and ruff format --check (config in pyproject.toml); bandit if the repo uses it; `python -I scripts/check_architecture.py`.
+- If there is no dev site, still write code and tests and mark the run UNVERIFIED with the exact commands.
 
-DOCS: docs/adr/ADR-003-amendment-2.md (NEW: grants provisioned from the identity site; business roles stay per app), docs/architecture/routes.md (new endpoints), docs/runbooks/login-recovery.md (per-app break-glass), docs/PROGRESS.md.
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-3-user-actions.md: setting nxerp_site_role per stack and creating NXERP Peer records (blueprint Phase 3 steps 3.2 and 3.4).
 
-USER-ACTION-REQUIRED (write docs/architecture-isolation/phase-3-user-actions.md): creating service users and API keys, entering NXERP Peer records, creating OAuth Clients and Social Login Keys on the real staging stacks, testing with a test user, and only then disabling local login. Use the blueprint's Phase 3 section 3.
+DO NOT WAIT FOR APPROVAL. Report: files changed, test output (redacted), UNVERIFIED items.
+```
 
-DO NOT WAIT FOR APPROVAL. Report files changed, test output (redacted), spike conclusions, UNVERIFIED items.
+#### Prompt 3C: grant provisioning (identity site to app sites)
+
+**Run after:** 3B merged (needs `NXERP Peer`). **Produces:** the `federation` package, outbox, roles, tests.
+
+```prompt
+OBJECTIVE
+Phase 3, prompt 3C of the NXERP isolation plan: copy access grants from the identity site to the app sites, reliably and safely. Default-off: nothing happens unless nxerp_site_role is set. Branch name: phase-3c/provisioning.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/spike-federation.md (3A)
+2. docs/adr/ADR-003-access-model.md, ADR-003-amendment-1.md, docs/architecture/access-admin.md
+3. apps/nxerp_platform/nxerp/hooks.py, access.py, guard.py, api/access.py, audit.py, install.py, patches.txt, patches/create_access_roles.py, tests/test_scaffold.py (it pins the exact hook set), tests/world.py, tests/utils.py
+4. the NXERP Peer DocType created in 3B
+
+DELIVERABLES (exact)
+1. New DocType "NXERP Provisioning Outbox" (module "NXERP Platform", folder apps/nxerp_platform/nxerp/nxerp_platform/doctype/nxerp_provisioning_outbox/, three files): user, app_key, action (Enable or Disable), status (Pending, Sent, Failed), attempts, last_error (never store tokens or secrets), idempotency_key (unique).
+2. New package apps/nxerp_platform/nxerp/federation/ with: outbox.py (on_user_change, called from doc_events["User"]["on_update"] in hooks.py only when nxerp_site_role == "identity" and the enabled flag or an NXERP Access role changed; process(): send due rows with exponential backoff, mark Sent or Failed; run by scheduler_events "all" and enqueued after commit), reconcile.py (run(): page through each Peer's list_provisioned, diff against identity grants, fix toward the identity site, log counts only; run by scheduler_events "daily"), api.py (below). Peer calls use `Authorization: token <key>:<secret>` and the header X-Frappe-Site-Name; timeouts 5 s; at most 2 retries.
+3. Endpoints (all whitelisted in federation/api.py, NOT allow_guest, role "NXERP Provisioner" checked server side):
+   - nxerp.federation.api.provision_user (POST): email, full_name, enabled=1, user_type ("System User" or "Website User"), app_key, grant=1, idempotency_key -> {"user", "created", "enabled", "app_access"}
+   - nxerp.federation.api.deprovision_user (POST): email, idempotency_key -> {"user", "enabled": false}
+   - nxerp.federation.api.list_provisioned (GET): after (email cursor, optional), limit (max 200) -> {"users": [{"email","enabled","user_type","apps":[...]}], "next": cursor or null}
+   Hard rules: create users with send_welcome_email=0 and no password; add or remove ONLY the role "NXERP Access: <app>" of the app this site owns; refuse Administrator, Guest and any attempt to grant System Manager; disable, never delete; every call idempotent by idempotency_key; every denial logged through nxerp/audit.py.
+4. Modify nxerp.api.access.set_app_access (POST): on an identity site also enqueue provisioning; add "provisioning": "queued" to the response. Unchanged elsewhere.
+5. New patch apps/nxerp_platform/nxerp/patches/create_federation_roles.py (idempotent) creating the role "NXERP Provisioner" (desk_access 0, is_custom 1); list it under [post_model_sync] in patches.txt. Update install.py so an app site creates only its own NXERP Access role and an identity site creates all.
+6. Update tests/test_scaffold.py deliberately for the new doc_events and scheduler_events and say why in the commit message.
+7. New tests/test_federation.py: provision idempotent; deprovision never deletes; Administrator and System Manager refused; wrong-role token refused (401 or 403); outbox retries and last_error holds no secret; reconcile repairs drift; with nxerp_site_role unset nothing is enqueued and nothing changes.
+8. docs/architecture/routes.md (new endpoints), docs/PROGRESS.md entry.
+
+TESTS TO RUN (dev site only)
+- `bench --site <dev-site> run-tests --app nxerp` (all existing tests pass with nxerp_site_role unset; the new ones pass). ruff, ruff format --check, bandit if used, `python -I scripts/check_architecture.py`.
+- If there is no dev site, write the code and tests and mark running them UNVERIFIED with exact commands.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-3-user-actions.md: creating the provisioning service user and API keys on each app site (blueprint Phase 3 step 3.3) and testing grant and revoke (step 3.9).
+
+DO NOT WAIT FOR APPROVAL. Report: files changed, test output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 3D: setup helpers, decision amendment and lockout safety
+
+**Run after:** 3C. **Produces:** `federation/setup.py`, ADR amendment, recovery runbook.
+
+```prompt
+OBJECTIVE
+Phase 3, prompt 3D of the NXERP isolation plan: idempotent helpers to configure the login flow, the written decision, and the lockout-recovery documentation. Branch name: phase-3d/setup-and-docs.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/spike-federation.md (3A)
+2. apps/nxerp_platform/nxerp/federation/ (from 3C), nxerp_platform/doctype/nxerp_peer/ (3B)
+3. docs/adr/ADR-003-access-model.md, ADR-003-amendment-1.md, docs/runbooks/login-recovery.md, docs/architecture/adding-an-app.md
+
+DELIVERABLES (exact)
+1. apps/nxerp_platform/nxerp/federation/setup.py (NEW): idempotent functions configure_identity_site (creates an OAuth Client per enabled Peer) and configure_app_site (creates or updates the Social Login Key of provider "Frappe" using the values proved in the spike, with Sign ups = Deny). They read secrets ONLY from environment variables (never from arguments, never printed) and are meant for tests and dev; production uses the Desk screens listed in the blueprint. Never set disable_user_pass_login.
+2. Tests in apps/nxerp_platform/nxerp/tests/test_federation.py: running each setup function twice changes nothing the second time, and no secret appears in logs.
+3. docs/adr/ADR-003-amendment-2.md (NEW): grants are roles on the identity site, copied to app sites; business roles stay per app; local login on app sites disabled only after SSO is proven; customers' logins live on the identity site (assumption A4).
+4. docs/runbooks/login-recovery.md: add a per-app break-glass section (set-admin-password, how to re-enable local login through `bench console`), and say which commands were tested and which were not.
+5. docs/architecture/adding-an-app.md: replace the single-site steps with the stack-template steps from the blueprint Section 2.8.
+6. docs/architecture-isolation/phase-3-user-actions.md: make sure it lists, in order, the 9 human steps of blueprint Phase 3 section 3 with their commands (secrets as placeholders).
+7. docs/PROGRESS.md entry for Phase 3.
+
+TESTS TO RUN (dev site only)
+- `bench --site <dev-site> run-tests --app nxerp`; ruff, ruff format --check; `python -I scripts/check_architecture.py`. If no dev site, mark UNVERIFIED with the commands.
+
+USER-ACTION-REQUIRED
+The decision to disable local login: write that it must come LAST and only after tests T7 and T8 pass on staging.
+
+DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), UNVERIFIED items.
 ```
 
 ### 3. What I must do myself
@@ -1026,7 +1486,7 @@ Do these on the **staging stacks from Phase 2**, never first on the live stack. 
 
 #### Step 3.1 Read the spike and decide go or no-go
 
-Open `docs/architecture-isolation/spike-federation.md`. **Expected:** it states, with evidence, that login at one site works for the other site and what happens to unknown users and roles. **Check:** every question (a) to (f) in the prompt has an answer. If it says the flow cannot work, stop and send the document back for a replan. **Undo:** nothing.
+Open `docs/architecture-isolation/spike-federation.md`. **Expected:** it states, with evidence, that login at one site works for the other site and what happens to unknown users and roles. **Check:** every question (a) to (h) in prompt 3A has an answer. If it says the flow cannot work, stop and send the document back for a replan. **Undo:** nothing.
 
 #### Step 3.2 Turn on the site roles (configuration, reversible)
 
@@ -1187,6 +1647,17 @@ The OAuth endpoints used for login (`frappe.integrations.oauth2.authorize`, `get
 
 ### 1. Goal, completion criteria and risks
 
+**Phase 4 at a glance**
+
+| | |
+| --- | --- |
+| **Outcome** | Helpdesk reads customer details from ERPNext through a versioned read-only API and keeps its customer mirror current from signed change events; Helpdesk no longer writes to ERPNext |
+| **Claude Code does** | 3 prompts: ERPNext side (API and webhooks installer); Helpdesk side (mode switch, client, receiver); contract, screen and docs |
+| **You do** | 6 steps: confirm the policy, reader service user, receiver service user and webhooks, switch bridge mode on in staging, test with a fake customer, run T9 and T10 |
+| **Exit test** | T9 and T10 pass; both test suites pass with the mode unset; the fake-customer test passes with it set |
+| **Touches live?** | no: staging only, and everything is off unless `nxerp_bridge_mode` is set |
+| **Rollback** | unset `nxerp_bridge_mode` (old behaviour returns, because the old code is kept until Phase 5); disable the webhooks |
+
 **Goal:** Helpdesk reads customer context from ERPNext through a versioned, read-only API and keeps its `HD Customer` mirror up to date from signed events. Helpdesk stops writing into ERPNext. The old in-process sync keeps working on the live single-site stack until the cutover (the new behaviour is behind `nxerp_bridge_mode`).
 
 | Done when | Evidence |
@@ -1198,11 +1669,17 @@ The OAuth endpoints used for login (`frappe.integrations.oauth2.authorize`, `get
 
 **Risks:** the sync would silently stop if `should_sync()` is not replaced (it tests "ERPNext installed on this site"); webhook delivery is not guaranteed (3 tries, then only logged), so a nightly pull is mandatory; the DTO's ERPNext field names must be checked against the pinned ERPNext; losing the write path changes what support teams can do (owner decision A3).
 
-### 2. Prompt to paste into Claude Code
+### 2. Prompts to paste into Claude Code
+
+Three prompts, run in order. The old in-process sync stays in the code during this phase, behind a switch, so the live system does not change.
+
+#### Prompt 4A: ERPNext side, the read-only API and the webhook installer
+
+**Run after:** Phase 3. **Produces:** `bridge/` package in the platform app.
 
 ```prompt
 OBJECTIVE
-Phase 4 of the NXERP isolation plan: build the ERP bridge (provider in the platform app, consumer in Helpdesk) behind a mode switch, without changing today's single-site behaviour. Branch: phase-4/erp-bridge (from the branch containing Phases 1-3, or the current branch).
+Phase 4, prompt 4A of the NXERP isolation plan: the provider side of the ERP bridge, in the platform app, with no import of erpnext. Branch name: phase-4a/bridge-provider.
 
 SAFETY (applies to everything below)
 - Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
@@ -1215,38 +1692,111 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.3, 4, 5; Phases 3-4)
-2. apps/helpdesk/helpdesk/hooks.py (lines 77-125), apps/helpdesk/helpdesk/integrations/erpnext/ (all files: api.py, customer.py, user_permission.py, doc_share.py, mirror_sync.py, utils.py, test_erpnext_integration.py, test_utils.py), apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py and hd_customer.json, apps/helpdesk/helpdesk/helpdesk/doctype/erpnext_hd_settings/, apps/helpdesk/hd-frontend/src/components/erpnext-integration/ERPNextIntegrationSettings.vue
-3. apps/nxerp_platform/nxerp/federation/ (Phase 3), nxerp_platform/doctype/nxerp_peer/, docs/architecture/routes.md, docs/adr/ADR-005-code-placement-and-dependency-rules.md, scripts/check_architecture.py
-4. The pinned ERPNext Customer and Sales Invoice DocType JSON in the bench (apps/erpnext/erpnext/selling/doctype/customer/customer.json and accounts/doctype/sales_invoice/sales_invoice.json) to confirm every field name used below. If a field does not exist at the pinned version, drop it from the DTO and say so in docs/architecture/bridge-v1.md. Also read the Webhook DocType at the pinned Frappe (frappe/integrations/doctype/webhook/) and confirm custom headers and the HMAC option.
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.6; Phase 4)
+2. docs/adr/ADR-005-code-placement-and-dependency-rules.md, scripts/check_architecture.py, apps/nxerp_platform/nxerp/audit.py, apps/nxerp_platform/nxerp/federation/ (Phase 3, for style and the Peer client)
+3. In the bench: the pinned ERPNext Customer and Sales Invoice DocType JSON (apps/erpnext/erpnext/selling/doctype/customer/customer.json and apps/erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.json) to confirm every field name below; frappe/integrations/doctype/webhook/ (custom headers, enable_security, webhook_secret); frappe/rate_limiter.py. If a field does not exist at the pinned version, drop it from the DTO and say so in docs/architecture/bridge-v1.md.
 
-DELIVERABLES (exact; this is the fixed design, implement it as written)
-- Mode switch: site config `nxerp_bridge_mode` (truthy = bridge mode). Unset = today's behaviour exactly (legacy in-process hooks active). In Helpdesk, `should_sync()` (integrations/erpnext/utils.py) returns False in bridge mode and every legacy handler (Customer, User Permission, DocShare hooks; HD Customer after_insert/on_update/on_trash writes to Customer; set_links; cascade rename) must be a no-op in bridge mode. Do NOT delete the legacy code or remove the hooks yet (that is Phase 5, after the decision point). Helpdesk must not import nxerp or erpnext: read the config key only.
-- Provider side, in apps/nxerp_platform/nxerp/bridge/ (NEW; ERPNext is upstream and must not be forked; use frappe.get_doc/get_all on "Customer" and "Sales Invoice" dynamically, with NO `import erpnext`): v1.py with the two endpoints below; setup.py with idempotent `install_customer_webhooks` creating three Webhook records on Customer (after_insert, on_update, on_trash) with enable_security, a webhook secret and an Authorization header, reading the receiver URL, secret and token ONLY from environment variables NXERP_BRIDGE_RECEIVER_URL, NXERP_BRIDGE_WEBHOOK_SECRET, NXERP_BRIDGE_RECEIVER_TOKEN (never from arguments, never printed). New role "NXERP Bridge Reader" via patch nxerp/patches/create_bridge_roles.py (idempotent, in patches.txt).
-- DTO version 1 (confirm fields against the pinned ERPNext): api_version=1, customer, customer_name, customer_type, customer_group, territory, disabled, modified, open_invoice_count (count of submitted Sales Invoice with outstanding_amount > 0). No financial amounts, no addresses, no contact data. Reject unknown query parameters.
-- Consumer side, in apps/helpdesk/helpdesk/integrations/erpnext/: bridge_client.py (HTTP client using the NXERP Peer record for app_key "erpnext": internal_url, X-Frappe-Site-Name, `Authorization: token key:secret`; timeouts 5 s; at most 2 retries; cache context in Redis for 5 minutes; on error return None so the UI shows mirror data only) and events.py with `receive_customer_event` (below) plus `run_daily_pull` (a function in events.py registered in scheduler_events "daily") that calls list_customers(modified_since=last_pull) and upserts HD Customer records. Helpdesk only READS ERPNext data. On a delete event do not delete the HD Customer: clear its erpnext_customer value and add a Comment explaining it.
-- Frontend: ERPNextIntegrationSettings.vue must not use `window.apps?.includes("erpnext")` in bridge mode; use the bridge status returned by get_sync_info.
-- Contract document docs/architecture/bridge-v1.md: endpoints, DTO, error codes, versioning rule (providers support n and n-1; consumers pin), rate limits, and the statement that no table, view or database grant is ever shared.
+DELIVERABLES (exact)
+1. apps/nxerp_platform/nxerp/bridge/ (NEW package: __init__.py, v1.py, setup.py). Use frappe.get_doc and frappe.get_all on "Customer" and "Sales Invoice" dynamically; NO `import erpnext`.
+2. v1.py endpoints (whitelisted, GET, NOT allow_guest, role "NXERP Bridge Reader" checked server side, frappe.rate_limiter rate_limit 60 calls per 60 seconds per caller; every call written through nxerp/audit.py with caller, customer id and result, no payload):
+   - nxerp.bridge.v1.customer_context: input customer (ERPNext Customer name) -> DTO version 1: api_version=1, customer, customer_name, customer_type, customer_group, territory, disabled, modified, open_invoice_count (count of submitted Sales Invoices with outstanding_amount > 0). No amounts, no addresses, no contact data. 404 if unknown. Reject unknown query parameters.
+   - nxerp.bridge.v1.list_customers: inputs modified_since (datetime, optional), after (customer name cursor, optional), limit (max 200) -> {"api_version": 1, "customers": [DTO...], "next": cursor or null}.
+3. setup.py: idempotent install_customer_webhooks creating three Webhook records on Customer (after_insert, on_update, on_trash), each with enable_security, a webhook secret and an Authorization header, reading the receiver URL, secret and token ONLY from the environment variables NXERP_BRIDGE_RECEIVER_URL, NXERP_BRIDGE_WEBHOOK_SECRET, NXERP_BRIDGE_RECEIVER_TOKEN (never from arguments, never printed). Each webhook also sends a custom header X-NXERP-Event with its event name (confirm custom headers exist at the pinned version).
+4. New idempotent patch apps/nxerp_platform/nxerp/patches/create_bridge_roles.py creating the role "NXERP Bridge Reader"; list it in patches.txt under [post_model_sync].
+5. apps/nxerp_platform/nxerp/tests/test_bridge.py (NEW): no token, wrong role, right role; rate limit; the DTO holds ONLY the listed keys; an unknown parameter is rejected; 404; an audit entry is written; the architecture checker passes (no `import erpnext`).
+6. docs/architecture/routes.md: document the two endpoints. docs/PROGRESS.md entry.
 
-ENDPOINTS TO CREATE
-1. nxerp.bridge.v1.customer_context (GET, apps/nxerp_platform/nxerp/bridge/v1.py): input customer (ERPNext Customer name) -> DTO; 404 if unknown; role "NXERP Bridge Reader" required; not allow_guest; frappe.rate_limiter rate_limit 60 per 60 seconds per caller; every call written through nxerp/audit.py (caller, customer id, result; no payload).
-2. nxerp.bridge.v1.list_customers (GET, same file): inputs modified_since (datetime, optional), after (customer name cursor, optional), limit (max 200) -> {"api_version": 1, "customers": [DTO...], "next": cursor or null}; same auth and limits.
-3. helpdesk.integrations.erpnext.events.receive_customer_event (POST, apps/helpdesk/helpdesk/integrations/erpnext/events.py): input the Frappe Webhook JSON body plus headers X-NXERP-Event (after_insert, on_update, on_trash) and X-Frappe-Webhook-Signature; output {"ok": true}. Not allow_guest: callable only by a service user with new role "NXERP Bridge Receiver" (patch in helpdesk, idempotent, in helpdesk patches.txt). Verify the HMAC-SHA256 signature (hmac.compare_digest) with the secret from the Peer record BEFORE touching any data, reject bodies over 64 KB, be idempotent on (customer, modified).
-ENDPOINTS TO MODIFY
-- helpdesk.integrations.erpnext.api.get_sync_info (GET): in bridge mode return {"enabled": bool, "in_sync": bool, "bridge": {"configured", "last_event_at", "last_pull_at", "errors_24h"}} and do not read ERPNext Customer.
-- helpdesk.integrations.erpnext.api.sync_hd_erpnext_customers (POST): in bridge mode enqueue a paged pull through bridge_client.list_customers instead of get_all("Customer").
+TESTS TO RUN (dev site only)
+- `bench --site <dev-site> run-tests --app nxerp` (existing tests unaffected plus the new ones); ruff, ruff format --check; `python -I scripts/check_architecture.py`. A dev site with ERPNext installed is needed for the DTO tests; if none, mark UNVERIFIED with the commands.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-4-user-actions.md: creating the reader service user and keys on the ERPNext site (blueprint Phase 4 step 4.2) and installing the webhooks (step 4.3).
+
+DO NOT WAIT FOR APPROVAL. Report: files changed, field checks against the pinned ERPNext, test output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 4B: Helpdesk side, bridge mode, client and receiver
+
+**Run after:** 4A. **Produces:** mode switch, client, receiver, daily pull.
+
+```prompt
+OBJECTIVE
+Phase 4, prompt 4B of the NXERP isolation plan: the consumer side in Helpdesk, behind a mode switch, without changing today's single-site behaviour. Branch name: phase-4b/helpdesk-consumer.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.6; Phase 4)
+2. apps/helpdesk/helpdesk/hooks.py (lines 77-125), apps/helpdesk/helpdesk/integrations/erpnext/ (every file: api.py, customer.py, user_permission.py, doc_share.py, mirror_sync.py, utils.py, test_erpnext_integration.py, test_utils.py), apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py and hd_customer.json, apps/helpdesk/helpdesk/helpdesk/doctype/erpnext_hd_settings/, apps/helpdesk/helpdesk/patches.txt
+3. apps/nxerp_platform/nxerp/nxerp_platform/doctype/nxerp_peer/ (the Peer record holds internal_url, keys and webhook_secret)
+
+DELIVERABLES (exact)
+1. Mode switch: site config `nxerp_bridge_mode` (truthy = bridge mode). Unset = today's behaviour exactly. Helpdesk must not import nxerp or erpnext: read the config key only. In integrations/erpnext/utils.py `should_sync()` returns False in bridge mode, and every legacy handler (Customer, User Permission and DocShare hooks; HD Customer after_insert, on_update and on_trash writes to Customer; set_links; the cascade rename) is a no-op in bridge mode. Do NOT delete the legacy code or remove the hooks yet (that is Phase 5, after the decision point).
+2. apps/helpdesk/helpdesk/integrations/erpnext/bridge_client.py (NEW): HTTP client using the NXERP Peer record with app_key "erpnext" (internal_url, X-Frappe-Site-Name, `Authorization: token key:secret`); timeouts 5 s; at most 2 retries; cache the context in Redis for 5 minutes; on any error return None so the screen shows mirror data only.
+3. apps/helpdesk/helpdesk/integrations/erpnext/events.py (NEW) with:
+   - `receive_customer_event` (POST, whitelisted, NOT allow_guest; callable only by a service user with the new role "NXERP Bridge Receiver"). Input: the Frappe Webhook JSON body; headers X-NXERP-Event (after_insert, on_update, on_trash) and X-Frappe-Webhook-Signature. Verify the HMAC-SHA256 signature with hmac.compare_digest using the secret from the Peer record BEFORE touching any data; reject bodies over 64 KB; be idempotent on (customer, modified); output {"ok": true}. On a delete event do NOT delete the HD Customer: clear its erpnext_customer value and add a Comment explaining it.
+   - `run_daily_pull` registered in scheduler_events "daily" in apps/helpdesk/helpdesk/hooks.py: calls list_customers(modified_since=last_pull) and upserts HD Customer records. Helpdesk only READS ERPNext data.
+4. Modified endpoints in apps/helpdesk/helpdesk/integrations/erpnext/api.py: `get_sync_info` (GET): in bridge mode return {"enabled", "in_sync", "bridge": {"configured", "last_event_at", "last_pull_at", "errors_24h"}} and never read ERPNext Customer; `sync_hd_erpnext_customers` (POST): in bridge mode enqueue a paged pull through bridge_client instead of get_all("Customer"). Both unchanged when the mode is unset.
+5. New idempotent patch in apps/helpdesk/helpdesk/patches/ creating the role "NXERP Bridge Receiver"; list it in apps/helpdesk/helpdesk/patches.txt.
+6. apps/helpdesk/helpdesk/integrations/erpnext/test_bridge_client.py (NEW): signature accepted and rejected; oversized body; idempotency; delete-event behaviour; in bridge mode assert nothing is written to Customer; client timeout returns None. Update test_erpnext_integration.py and test_utils.py to cover BOTH modes.
+7. docs/PROGRESS.md entry.
 
 TESTS TO RUN (dev bench only)
-- Helpdesk suite and nxerp suite with nxerp_bridge_mode UNSET: everything that passed before must pass.
-- New tests/test_bridge.py (nxerp): auth (no token, wrong role, right role), rate limit, DTO contains only the listed keys, unknown parameter rejected, 404, audit entry written, no `import erpnext` (the architecture checker).
-- New apps/helpdesk/helpdesk/integrations/erpnext/test_bridge_client.py: signature accepted and rejected, oversized body, idempotency, delete-event behaviour, no write to Customer in bridge mode (assert frappe.db.set_value/insert on Customer is never called), client timeout returns None.
-- Contract test: both sides load the same JSON schema file docs/architecture/bridge-v1.schema.json (NEW) and fail on any drift.
-- ruff, ruff format --check, python -I scripts/check_architecture.py.
-If no dev bench is available, write the code and tests and mark running them UNVERIFIED with exact commands.
+- The Helpdesk suite and the nxerp suite with nxerp_bridge_mode UNSET: everything that passed before must pass (the last recorded Helpdesk run was 577 OK, in docs/PROGRESS.md). Then the new tests with the mode set. ruff, ruff format --check, `python -I scripts/check_architecture.py`.
+- If there is no dev bench, write the code and tests and mark running them UNVERIFIED with the commands.
 
-USER-ACTION-REQUIRED (write docs/architecture-isolation/phase-4-user-actions.md): confirming the owner policy A3, creating service users and tokens on staging, entering Peer records, installing the webhooks with the helper, running T9 and T10. Use the blueprint's Phase 4 section 3.
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-4-user-actions.md: creating the receiver service user (blueprint Phase 4 step 4.3), entering the Peer record on the Helpdesk site (step 4.2), switching bridge mode on in staging (step 4.4).
 
-DO NOT WAIT FOR APPROVAL. Report files changed, test output (redacted), field checks against the pinned ERPNext, UNVERIFIED items.
+DO NOT WAIT FOR APPROVAL. Report: files changed, test output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 4C: the written contract, the settings screen and the docs
+
+**Run after:** 4A and 4B. **Produces:** schema file, contract tests, UI change, user checklist.
+
+```prompt
+OBJECTIVE
+Phase 4, prompt 4C of the NXERP isolation plan: write the contract both sides must keep, fix the Helpdesk settings screen for bridge mode, and finish the documentation. Branch name: phase-4c/contract-and-ui.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md
+2. apps/nxerp_platform/nxerp/bridge/v1.py (4A) and apps/helpdesk/helpdesk/integrations/erpnext/bridge_client.py and events.py (4B)
+3. apps/helpdesk/hd-frontend/src/components/erpnext-integration/ERPNextIntegrationSettings.vue and apps/helpdesk/hd-frontend/src/components/Settings/settingsModal.ts
+
+DELIVERABLES (exact)
+1. docs/architecture/bridge-v1.md (NEW): the endpoints, the DTO, error codes, rate limits, the versioning rule (providers support the current and the previous version; consumers pin one), and the statement that no table, view or database grant is ever shared.
+2. docs/architecture/bridge-v1.schema.json (NEW): a JSON Schema of the DTO and of the list response.
+3. Contract tests: apps/nxerp_platform/nxerp/tests/test_bridge.py and apps/helpdesk/helpdesk/integrations/erpnext/test_bridge_client.py both load docs/architecture/bridge-v1.schema.json and fail on any drift (a field added without a version bump fails).
+4. apps/helpdesk/hd-frontend/src/components/erpnext-integration/ERPNextIntegrationSettings.vue: `installed = window.apps?.includes("erpnext")` is false on a separate Helpdesk site. In bridge mode use the bridge status returned by get_sync_info; keep the old behaviour when the mode is unset. Run the frontend lint and type check used by the project (see apps/helpdesk/package.json).
+5. docs/architecture-isolation/phase-4-user-actions.md: make sure it lists, in order, the 6 human steps of blueprint Phase 4 section 3 with commands (secrets as placeholders).
+6. docs/PROGRESS.md entry for Phase 4.
+
+TESTS TO RUN (dev bench only)
+- Both test suites; the frontend lint and type check; ruff; `python -I scripts/check_architecture.py`. If anything cannot run, mark it UNVERIFIED with the command.
+
+USER-ACTION-REQUIRED
+Running T9 and T10 on staging and the fake-customer test (blueprint Phase 4 steps 4.4 and 4.5).
+
+DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), UNVERIFIED items.
 ```
 
 ### 3. What I must do myself
@@ -1353,11 +1903,20 @@ Open the pull request and wait for the new contract test to pass. If you change 
 **How to verify the phase worked:** both suites pass with the mode unset; with it set the fake-customer test passes end to end; T9 and T10 pass; contract test green; `Webhook Request Log` shows successful deliveries.
 **How to roll back:** unset `nxerp_bridge_mode` on both sites (legacy behaviour returns because the legacy code and hooks were kept); disable the three Webhooks; disable the service users; revert the code. Reverting code does not reverse data: customers mirrored into `HD Customer` and entries in the Webhook Request Log stay.
 
----
-
 ## Phase 5: Migration, cutover, cleanup and the restricted database tier
 
 ### 1. Goal, completion criteria and risks
+
+**Phase 5 at a glance**
+
+| | |
+| --- | --- |
+| **Outcome** | Helpdesk and identity run on the new sites with all existing data; ERPNext runs on its own database server; the old shared setup and the old in-process sync are retired |
+| **Claude Code does** | 4 prompts: migration tools in Python; command line, ERP override and redirect rules; runbooks and workflows; retire the old sync code (separate branch, not merged until after D) |
+| **You do** | 10 steps: rehearsal environment, two clean rehearsals, window preparation, cutover, canary, open to customers, 48-hour watch, decision point D, finalise and move ERP, abort path |
+| **Exit test** | two clean rehearsals; production reconciliation PASS; T1 to T6 on production; D recorded; ERP data restored on the restricted server |
+| **Touches live?** | **yes**: this is the only phase that does |
+| **Rollback** | until D: unfreeze or delta export and import, point the edge back. After D: forward only |
 
 **Goal:** move Helpdesk and the identity data out of the live site without losing or changing records, prove it twice on a restored copy first, cut over in a short freeze window, keep a real way back until a decision point, then clean up and put ERPNext on its own restricted database instance.
 
@@ -1372,11 +1931,17 @@ Open the pull request and wait for the new contract test to pass. If you change 
 
 **Risks:** `bench uninstall-app` on a restored copy may fail or leave rows (UNVERIFIED until rehearsed); ERP personal data may remain in Helpdesk's core tables (Contact, Communication, File); a clone can email real people if it is not neutralised; two mailbox pollers create duplicate tickets; naming-series collisions on rollback; ERP is finance data, so its own move needs its own freeze and restore point.
 
-### 2. Prompt to paste into Claude Code
+### 2. Prompts to paste into Claude Code
+
+Four prompts, run in order. They only write tools and documents; **the cutover itself is yours** (Part 3 of this phase). Test everything on dev data; nothing here may run against production.
+
+#### Prompt 5A: migration tools in Python
+
+**Run after:** Phase 4. **Produces:** `nxerp/cutover.py` and its tests.
 
 ```prompt
 OBJECTIVE
-Phase 5 of the NXERP isolation plan: write the migration, rollback and cleanup tooling and runbooks. Build and test everything on dev data only; never run it against production. Branch: phase-5/cutover-tooling (from the branch containing Phases 1-4, or the current branch). The removal of legacy sync code goes on a SEPARATE branch phase-5/retire-legacy-sync that must NOT be merged before the decision point; create it, commit the removal, and leave it unmerged.
+Phase 5, prompt 5A of the NXERP isolation plan: the Python tools that copy the identity data, clean the cloned Helpdesk site, compare before and after, and replay changes for a rollback. Build and test on dev data only. Branch name: phase-5a/cutover-tools.
 
 SAFETY (applies to everything below)
 - Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
@@ -1389,37 +1954,151 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 6; Phases 1-5; Appendix)
-2. deploy/scripts/backup.sh, restore.sh, migrate.sh, rollback.sh, healthcheck.sh, lib.sh, stack.sh (Phase 2); deploy/docker/compose/isolated/ (Phase 2); docs/runbooks/migration-planning.md, backup-restore.md, rollback.md
-3. apps/nxerp_platform/nxerp/federation/, bridge/ (Phases 3-4), migration.py (existing grant dry-run tool; do not break it), audit.py
-4. apps/helpdesk/helpdesk/hooks.py (lines 25-28 after_migrate search build; 77-125 doc_events), apps/helpdesk/helpdesk/integrations/erpnext/ (to be retired after D), apps/helpdesk/helpdesk/patches.txt
-5. In the bench (apps/frappe): frappe/commands/site.py (uninstall-app, remove-from-installed-apps), frappe/installer.py (remove_app), frappe/utils/password.py and the __Auth DocType (how password hashes, API secrets and 2FA secrets are stored) so the identity copy preserves logins and 2FA
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 6; Phase 5; Appendix U9, U10)
+2. apps/nxerp_platform/nxerp/migration.py (the existing grant dry-run tool: do not break it) and audit.py, apps/nxerp_platform/nxerp/federation/ (Phase 3)
+3. In the bench: frappe/commands/site.py (uninstall-app), frappe/installer.py (remove_app), the __Auth DocType and frappe/utils/password.py (how password hashes, API secrets and 2FA secrets are stored; settle U9 in writing)
+4. apps/helpdesk/helpdesk/patches.txt and apps/helpdesk/helpdesk/hooks.py (lines 25-28, the search index rebuild after migrate)
 
 DELIVERABLES (exact)
-1. apps/nxerp_platform/nxerp/cutover.py (NEW; flat module like migration.py; functions run with `bench --site <site> execute nxerp.cutover.<fn> --kwargs '<json>'`, all idempotent, all refuse to run unless site config has nxerp_cutover_allowed = 1, which a human sets deliberately):
-   - identity_export(path): writes User, Has Role, Role, Role Profile, User Social Login, and the User rows of __Auth (hashes and 2FA secrets) to a mode-600 file; never logs values.
-   - identity_import(path): idempotent upsert on the identity site; refuses to overwrite a different Administrator password; counts only in logs.
-   - prune_helpdesk_site(): after erpnext and payments are uninstalled from the cloned site, remove core rows that belong only to ERP documents (Communication, Comment, ToDo, File, Version, Dynamic Link, Contact, Tag Link whose reference/attached DocType is not an HD or core-shared one) using an explicit allowlist of HD DocTypes read from Module Def; dry-run by default (--kwargs dry_run=0 to apply); writes counts per table.
-   - reconcile(snapshot_path, mode): mode "snapshot" writes per-DocType counts, name-set hashes, File SHA-256 manifest and Communication message_id set for the Helpdesk DocTypes and core rows attached to them; mode "compare" compares two snapshots and writes a PASS/FAIL markdown report with zero tolerance except SLA status (one cycle). No personal data in the report (counts and hashes only).
-   - reserve_naming_series_offset(offset): bump HD Ticket's naming series so new tickets on hd cannot collide with the source after rollback.
-   - delta_export(since, path) and delta_import(path): export every Helpdesk DocType plus Communication, File (rows and files), Comment, ToDo created or modified after `since`; import into the source with conflict policy "skip identical, report different, never overwrite".
-2. deploy/scripts/cutover.sh (NEW; same style as restore.sh: requires --yes for anything destructive, never prints secrets, reuses lib.sh): subcommands freeze, unfreeze, backup-source, clone-hd <backup-dir>, build-id, reconcile, delta-export --since T, delta-import <bundle>, finalize-erp --rp-final <path> (uninstall helpdesk and telephony from the OLD site only when the RP-final path exists and is verified), move-erp <backup-dir> (restore into the erp stack and run reconcile). `freeze` sets maintenance_mode on the source, records and disables incoming Email Accounts, waits for the Email Queue to drain (timeout), prints the freeze timestamp T0. `clone-hd` restores the backup into the hd stack site, runs `bench uninstall-app` for erpnext and payments, runs prune_helpdesk_site, reserve_naming_series_offset, migrate, search index rebuild, and leaves the scheduler DISABLED and inbound email DISABLED until a human enables them.
-3. deploy/docker/compose/isolated/legacy-erp.override.yaml (NEW): a compose override that attaches the OLD staging-like backend to the external network nxerp-api with the alias erp-backend, so hd and id can reach the old site as the interim erp site. Do not edit the old compose file.
-4. deploy/docker/compose/isolated/edge/nginx.conf.template: add an optional server block for ${NXERP_LEGACY_HOST} that answers 301 for /helpdesk/ and /helpdesk/<path> to https://hd.${NXERP_DOMAIN}/helpdesk/<path> (query kept) and proxies everything else to the old backend.
-5. deploy/scripts/healthcheck.sh: no change needed beyond NXERP_EXPECT_APPS per stack (done in stack.sh); confirm and say so.
-6. .github/workflows/deploy-staging.yml and deploy-production.yml: read them fully first; add an input `stack` (id, erp, hd, db, edge) that selects the env file and compose project through deploy/scripts/stack.sh; keep the existing behaviour as the default; do not run or enable anything.
-7. apps/nxerp_platform/nxerp/tests/test_cutover.py (NEW): fake data only: identity round-trip keeps a password check and a 2FA flag working and logs no secrets; prune dry-run changes nothing and apply removes only ERP-attached rows; reconcile detects a missing row, a changed file hash and a duplicate message_id; delta import reports conflicts and never overwrites; refuses to run without nxerp_cutover_allowed.
-8. Runbooks (NEW): docs/runbooks/isolation-cutover.md (the step list in this blueprint, with commands) and docs/runbooks/isolation-rollback.md (the rollback table, decision point D, restore points RP0 RP1 RP2 RP-final RP-erp). Update docs/architecture/overview.md (one site -> one identity, one stack per app), docs/architecture/adding-an-app.md (stack-template procedure), docs/adr/ADR-008-application-isolation.md (status Accepted only if a human has accepted it; otherwise leave Proposed and say so), docs/PROGRESS.md.
-9. On branch phase-5/retire-legacy-sync only: remove the legacy hooks (hooks.py doc_events for Customer, User Permission, DocShare), the legacy handlers and mirror_sync.py, the HD Customer writes to Customer, and the same-site `should_sync` path; keep bridge mode as the only mode; update tests.
+1. apps/nxerp_platform/nxerp/cutover.py (NEW; a flat module like migration.py). Functions run with `bench --site <site> execute nxerp.cutover.<fn> --kwargs '<json>'`. All idempotent; all refuse to run unless site config nxerp_cutover_allowed = 1 (a human sets it on purpose); none logs a secret or personal data (counts and hashes only):
+   - identity_export(path): writes User, Has Role, Role, Role Profile, User Social Login and the User rows of __Auth (password hashes and 2FA secrets) to a mode-600 file.
+   - identity_import(path): idempotent upsert on the identity site; refuses to overwrite a different Administrator password.
+   - prune_helpdesk_site(dry_run=1): after erpnext and payments are uninstalled from the cloned site, remove core rows that belong ONLY to ERP documents (Communication, Comment, ToDo, File, Version, Dynamic Link, Contact, Tag Link whose reference or attached DocType is not a Helpdesk or shared one), using an explicit allowlist of Helpdesk DocTypes read from Module Def. Dry run by default; writes counts per table.
+   - reconcile(snapshot_path, mode): mode "snapshot" writes per-DocType counts, name-set hashes, the File SHA-256 manifest and the Communication message_id set for the Helpdesk DocTypes and core rows attached to them; mode "compare" compares two snapshots and writes a PASS or FAIL markdown report with zero tolerance except SLA status (one cycle). No personal data in the report.
+   - reserve_naming_series_offset(offset): bump the HD Ticket naming series so new tickets on the new site cannot collide with the source after a rollback.
+   - delta_export(since, path) and delta_import(path): every Helpdesk DocType plus Communication, File (rows and files), Comment, ToDo created or modified after `since`; import into the source with the conflict policy "skip identical, report different, never overwrite".
+2. apps/nxerp_platform/nxerp/tests/test_cutover.py (NEW), fake data only: an identity round trip keeps a password check and a 2FA flag working and logs no secret; prune dry run changes nothing and apply removes only ERP-attached rows; reconcile detects a missing row, a changed file hash and a duplicate message_id; delta import reports conflicts and never overwrites; every function refuses without nxerp_cutover_allowed.
+3. docs/architecture-isolation/rehearsal-dev.md (NEW): what you tried on the dev bench, what failed (for example uninstall-app problems) and how prune_helpdesk_site handles it.
+4. docs/PROGRESS.md entry.
 
 TESTS TO RUN (dev site only)
-- bench --site <dev-site> run-tests --app nxerp (including test_cutover.py) and the Helpdesk suite; ruff, ruff format --check, bandit if used, bash -n and shellcheck on cutover.sh, python -I scripts/check_architecture.py.
-- With Docker on a DEV machine: create the three stacks with fake data (user@example.test), run cutover.sh through freeze, clone-hd, build-id, reconcile, delta-export, delta-import, unfreeze, and quote the output. Record in docs/architecture-isolation/rehearsal-dev.md what failed (for example uninstall-app problems) and how the prune script handles it.
-- If Docker is unavailable, mark every one of these UNVERIFIED with exact commands.
+- `bench --site <dev-site> run-tests --app nxerp` including test_cutover.py; ruff, ruff format --check; bandit if used; `python -I scripts/check_architecture.py`.
+- If there is no dev site, write the code and tests and mark running them UNVERIFIED with the exact commands.
 
-USER-ACTION-REQUIRED (write docs/architecture-isolation/phase-5-user-actions.md): the rehearsals on a restored production copy, the announcement and maintenance window, the production cutover, the canary, opening to customers, monitoring, the decision point D, RP-final, finalize-erp, and move-erp. Use the blueprint's Phase 5 section 3.
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-5-user-actions.md: the rehearsals on a restored production copy (blueprint Phase 5 steps 5.1 and 5.2).
 
-DO NOT WAIT FOR APPROVAL. Report files, test output (redacted), what the rehearsal tooling could not prove, UNVERIFIED items.
+DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), what the tools could not prove, UNVERIFIED items.
+```
+
+#### Prompt 5B: the cutover command line, the interim ERP override and the old-link redirect
+
+**Run after:** 5A. **Produces:** `cutover.sh`, override file, edge redirect.
+
+```prompt
+OBJECTIVE
+Phase 5, prompt 5B of the NXERP isolation plan: the operator command line for the cutover, the compose override that lets the old site act as the ERP app during the transition, and the redirect for old Helpdesk links. Branch name: phase-5b/cutover-cli.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 6; Phase 5)
+2. deploy/scripts/restore.sh (style: --yes for anything destructive, never print secrets), lib.sh, backup.sh, migrate.sh, rollback.sh, healthcheck.sh, stack.sh (Phase 2)
+3. deploy/docker/compose/staging-like/compose.yaml (the OLD stack, which must not be edited), deploy/docker/compose/isolated/ (Phase 2), apps/nxerp_platform/nxerp/cutover.py (5A)
+
+DELIVERABLES (exact)
+1. deploy/scripts/cutover.sh (NEW), subcommands: freeze, unfreeze, backup-source, clone-hd <backup-dir>, build-id, reconcile, delta-export --since T, delta-import <bundle>, finalize-erp --rp-final <path>, move-erp <backup-dir>. Anything destructive needs --yes. `freeze` sets maintenance_mode on the source, records and disables incoming Email Accounts, waits (with a timeout) for the Email Queue to drain, and prints the freeze time T0. `clone-hd` restores the backup into the Helpdesk site, runs `bench uninstall-app` for erpnext and payments, runs prune_helpdesk_site, reserve_naming_series_offset and migrate, rebuilds the search index, and leaves the scheduler and inbound email DISABLED until a human enables them. `finalize-erp` refuses unless the --rp-final path exists and its checksums verify. `move-erp` restores into the erp stack and runs reconcile.
+2. deploy/docker/compose/isolated/legacy-erp.override.yaml (NEW): a compose override that attaches the OLD staging-like backend to the external network nxerp-api with the alias erp-backend, so the Helpdesk and identity sites can reach the old site as the interim ERP app. Do not edit the old compose file.
+3. deploy/docker/compose/isolated/edge/nginx.conf.template: add an optional server block for ${NXERP_LEGACY_HOST} that answers 301 for /helpdesk/ and /helpdesk/<path> to https://hd.${NXERP_DOMAIN}/helpdesk/<path> (query kept) and proxies everything else to the old backend.
+4. deploy/scripts/healthcheck.sh: confirm that NXERP_EXPECT_APPS per stack (set by stack.sh) is enough and say so; change it only if it is not.
+5. docs/PROGRESS.md entry.
+
+TESTS TO RUN
+- `bash -n` and `shellcheck` on cutover.sh; `docker compose config -q` with the override file layered on the old stack file (dummy env); nginx -t on the rendered template if nginx is available.
+- With Docker on a DEV machine: create the three stacks with fake data (user@example.test), run cutover.sh through freeze, clone-hd, build-id, reconcile, delta-export, delta-import, unfreeze and quote the output. Otherwise mark each UNVERIFIED with the exact commands.
+
+USER-ACTION-REQUIRED
+Append to docs/architecture-isolation/phase-5-user-actions.md: attaching the old site as the interim ERP site (blueprint Phase 5 step 5.3, point 6) and the cutover commands (steps 5.4 to 5.9).
+
+DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), UNVERIFIED items.
+```
+
+#### Prompt 5C: runbooks, workflows and the updated documentation
+
+**Run after:** 5A and 5B. **Produces:** runbooks, workflow input, docs.
+
+```prompt
+OBJECTIVE
+Phase 5, prompt 5C of the NXERP isolation plan: the runbooks the people doing the cutover will follow, deploy workflow inputs for the new stacks, and updated architecture documents. Branch name: phase-5c/runbooks-and-docs.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 6; Phase 5; Part 4)
+2. docs/runbooks/migration-planning.md, backup-restore.md, rollback.md, deploy.md, incident-response.md
+3. .github/workflows/deploy-staging.yml and deploy-production.yml (read BOTH fully before editing), deploy/scripts/stack.sh
+4. docs/architecture/overview.md, adding-an-app.md, docs/adr/ADR-008-application-isolation.md
+
+DELIVERABLES (exact)
+1. docs/runbooks/isolation-cutover.md (NEW): the cutover steps from the blueprint Phase 5 section 3 with commands, pass or fail criteria and who decides.
+2. docs/runbooks/isolation-rollback.md (NEW): the rollback table, the decision point D, and the restore points RP0, RP1, RP2, RP-final and RP-erp, with the sentence that reverting code does not reverse database changes.
+3. .github/workflows/deploy-staging.yml and deploy-production.yml: add an input `stack` (id, erp, hd, db, edge) that selects the env file and compose project through deploy/scripts/stack.sh; keep today's behaviour as the default. Do not run or enable anything, and state that no workflow has run on GitHub.
+4. docs/architecture/overview.md: replace "one site, one login, one identity" statements (lines 14 and 177) with the new topology. docs/architecture/adding-an-app.md: the stack-template procedure. docs/adr/ADR-008-application-isolation.md: add the migration and rollback decisions; leave the status Proposed unless a human has accepted it.
+5. docs/architecture-isolation/phase-5-user-actions.md: make sure it lists, in order, the 10 human steps of blueprint Phase 5 section 3 with commands (secrets as placeholders), and the record templates rehearsal-1.md, rehearsal-2.md and decision-point.md (each with an empty table of date, result, timings, defects, sign-off).
+6. docs/PROGRESS.md entry for Phase 5.
+
+TESTS TO RUN
+Documentation and workflow YAML only: validate the YAML (`python -I -c "import yaml,sys;yaml.safe_load(open(sys.argv[1]))" <file>` for each changed workflow), check every cited path exists or is marked NEW, run `python -I scripts/check_architecture.py`.
+
+USER-ACTION-REQUIRED
+Everything in Phase 5 section 3 is yours; confirm the phase-5-user-actions.md checklist is complete.
+
+DO NOT WAIT FOR APPROVAL. Report: files, UNVERIFIED items.
+```
+
+#### Prompt 5D: retire the old in-process sync (separate branch, do not merge before D)
+
+**Run after:** 5A to 5C; **merge only after** the decision point D. **Produces:** an unmerged branch removing the legacy coupling.
+
+```prompt
+OBJECTIVE
+Phase 5, prompt 5D of the NXERP isolation plan: remove the old in-process Helpdesk to ERPNext sync, so the cross-app coupling is gone from the code. This branch must NOT be merged before the decision point D; create it, commit, and leave it unmerged. Branch name: phase-5d/retire-legacy-sync.
+
+SAFETY (applies to everything below)
+- Work on a NEW git branch off the current branch (name given below). Never push, merge, force-push or rewrite history.
+- Never connect to or change production, and never run `bench migrate`, `bench restore`, `bench backup` or schema changes against any shared or live database. Database work only on a throwaway dev site or a restored COPY that you state in writing before touching it.
+- Never print, log or commit secrets (passwords, tokens, site_config.json values, encryption_key). Use [REDACTED]; report key NAMES and paths only.
+- Use fake data such as user@example.test. Do not copy customer or employee personal data into files.
+- Do not claim anything works unless you ran it and saw it work; quote the command and redacted output. Label statements FACT, EVIDENCE, JUDGMENT or UNRESOLVED.
+- Do NOT stop to ask for approval. If a human must do something (servers, DNS, certificates, production backups, secret storage, maintenance windows), write it under a heading USER-ACTION-REQUIRED in the phase document, mark the dependent checks UNVERIFIED with the exact command, and continue.
+- Follow CLAUDE.md: tabs in Python, ruff config in pyproject.toml, small commits "type: summary", every patch idempotent and listed in patches.txt, update docs/PROGRESS.md.
+- Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+
+READ FIRST
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3 and 4; Phase 4)
+2. apps/helpdesk/helpdesk/hooks.py (lines 77-125), apps/helpdesk/helpdesk/integrations/erpnext/ (all files), apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py, apps/helpdesk/helpdesk/helpdesk/doctype/erpnext_hd_settings/, apps/helpdesk/helpdesk/patches.txt
+
+DELIVERABLES (exact)
+1. apps/helpdesk/helpdesk/hooks.py: remove the doc_events for "Customer", "User Permission" and "DocShare".
+2. apps/helpdesk/helpdesk/integrations/erpnext/: remove customer.py, user_permission.py, doc_share.py and mirror_sync.py and the same-site paths in utils.py and api.py; bridge mode becomes the only mode (drop the nxerp_bridge_mode check).
+3. apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py: remove every write to ERPNext's Customer.
+4. Keep patches in apps/helpdesk/helpdesk/patches.txt that already ran on existing sites; add nothing that deletes data. Add an idempotent patch only if a Custom Field `Customer.hd_customer` must be cleaned on a site that still has ERPNext (check first; say what you found).
+5. Update the Helpdesk tests for the single mode.
+6. docs/PROGRESS.md entry stating plainly: "branch phase-5d/retire-legacy-sync is NOT to be merged before decision point D".
+
+TESTS TO RUN (dev bench only)
+The Helpdesk suite and the nxerp suite; ruff, ruff format --check; `python -I scripts/check_architecture.py`. If there is no dev bench, mark UNVERIFIED with the commands.
+
+USER-ACTION-REQUIRED
+Write at the top of docs/architecture-isolation/phase-5-user-actions.md: "Merge phase-5d/retire-legacy-sync only after step 5.8 (decision point D) is recorded."
+
+DO NOT WAIT FOR APPROVAL. Report: files, test output (redacted), UNVERIFIED items.
 ```
 
 ### 3. What I must do myself
@@ -1585,6 +2264,155 @@ None. The tools are bench-run functions (`nxerp.cutover.*`) and shell commands, 
 **Config and infrastructure:** site config `nxerp_cutover_allowed` (set only during rehearsals and the window, then removed); the compose override attaching the old backend to `nxerp-api`; DNS TTL lowered then restored; an edge legacy-host block; restore points RP0, RP1, RP2, RP-final, RP-erp (encrypted, off-host); the `erp` stack started on the restricted instance; the old stack stopped and kept 30 days.
 **How to verify the phase worked:** two clean rehearsals; production reconciliation `PASS`; Helpdesk counts, attachments and thread order match; ERP counts unchanged before M6 and equal after M6; T1 to T6 pass on production hosts; SSO works for ERP and Helpdesk users; D recorded; the legacy-sync branch merged and CI green.
 **How to roll back:** the rollback table in Section 6 and Step 5.10: before the canary opens, unfreeze (nothing lost); between the canary and D, delta-export from `hd`, delta-import into the source, point the edge back; after D, **no rollback** (forward-fix; restore RP-final only as disaster recovery). **Reverting code does not reverse database changes:** a code revert leaves `hd`, `id` and any removed Helpdesk tables as they are. For M6, restart the old ERP stack and point `erp.<domain>` back within 30 days.
+
+---
+
+# PART 4. After the five phases: what changes in your system
+
+This part describes the finished system, so you know what to expect and what to check at the end. It describes the target; each item is **JUDGMENT** until the phase that delivers it has been run and verified.
+
+## 4.1 Before and after at a glance
+
+| Area | Before | After |
+| --- | --- | --- |
+| Web addresses | one address for everything, for example `/desk` and `/helpdesk` on one host | three addresses: `id.<domain>` (login and launcher), `erp.<domain>` (ERPNext), `hd.<domain>` (Helpdesk). Old `/helpdesk/...` links on the old host redirect to `hd.<domain>`. |
+| Where you type your password | `/login` on the one site | `/login` on the identity site only |
+| Signing in again when you switch apps | no (one site) | no (single sign-on), while your identity-site session is valid |
+| Databases | one, shared | three, one per site |
+| Database logins | one, reaches every table | one per app, each limited to its own database |
+| Database servers | one | two: standard (identity, Helpdesk) and restricted (ERPNext) |
+| Redis, workers, scheduler, secrets | shared | one set per app |
+| Helpdesk and ERPNext customers | two-way sync inside one database | Helpdesk reads ERPNext customer details through a read-only API; ERPNext sends signed change events; Helpdesk never writes to ERPNext |
+| Backups | one backup of everything, not encrypted | one encrypted backup per app, with a tested restore |
+| Deployments | one stack | one command per app (`deploy/scripts/stack.sh <stack> ...`), apps released independently |
+| Access to an app | a role on the one user record | a role on the identity site, copied to the app's own user list |
+| Adding an app | edit one site | add a stack from the template and one registry entry; other apps untouched |
+
+## 4.2 What each person will notice
+
+### An agent (Helpdesk staff)
+
+1. They open the old Helpdesk link or `hd.<domain>`. If they are not signed in they land on the identity site's login page.
+2. They sign in once (password, and 2FA if enabled) and are sent back to Helpdesk.
+3. Tickets, history, attachments and comments are exactly as before (this is what the cutover reconciliation proves).
+4. Customer details from ERPNext (name, type, group, open invoice count) appear read-only. If ERPNext is down they see the customer name only.
+5. They can no longer create or edit ERPNext customers from Helpdesk.
+
+### A customer (portal user)
+
+1. Old links to `/helpdesk/...` redirect to `hd.<domain>`.
+2. They sign in at the identity site (assumption A4) and see only the restricted portal, never Desk or internal data (unchanged rule).
+3. Emails about tickets keep working; the mailbox is read by one site only.
+
+### An ERPNext user
+
+1. They open `erp.<domain>` from the launcher or directly, and sign in once at the identity site.
+2. Their data, reports and permissions are unchanged. ERPNext no longer shares a database server with anything else.
+3. Helpdesk-only people cannot reach ERPNext data, not by a screen, not by an API call, and not through a flaw in Helpdesk's code.
+
+### An administrator
+
+1. Gives or removes access to an app on the identity site; the change reaches the app's own user list within about a minute, and a nightly check repairs any drift.
+2. Manages business roles (Agent, Sales User, and so on) inside each app, as before.
+3. Has three Desk sites to look after instead of one, each with its own `Administrator` (break-glass only) and its own backups.
+
+### A developer or operator
+
+1. Deploys, backs up and restores one app at a time (`deploy/scripts/stack.sh hd backup`, and so on).
+2. Cannot reach another app's database from an app's container, by design.
+3. Changes to the Helpdesk-to-ERPNext contract go through `docs/architecture/bridge-v1.md` and its schema; a change that breaks it fails the tests.
+
+## 4.3 Everyday tasks, step by step, in the new system
+
+Each is **JUDGMENT** until its phase is verified; items marked (UNVERIFIED) have not been rehearsed.
+
+### Give a new employee access to Helpdesk
+
+1. On the identity site, create the user (or let them be created from your usual process).
+2. Tick the role `NXERP Access: Helpdesk` (or run `nxerp.api.access.set_app_access` with `grant=1`).
+3. Within about a minute the user exists on the Helpdesk site, enabled, with no password there.
+4. On the Helpdesk site, assign their business roles (Agent or Agent Manager).
+5. Check: they sign in at `id.<domain>` and open Helpdesk.
+
+### Remove someone's access
+
+1. On the identity site untick the role or disable the user.
+2. Within about a minute the user is disabled on the app; existing sessions are refused by the gate on the next request.
+3. Check: `https://hd.<domain>/helpdesk/home` with their old session shows the no-access page.
+
+### Reset a forgotten password
+
+1. Use the normal "forgot password" flow on the identity site (the only place passwords live).
+2. Nothing to change on app sites.
+
+### Add a new app (for example HRMS later)
+
+1. Add the app to `deploy/apps.json` and copy the stack template and env file (Phase 2).
+2. Add one entry to `apps/nxerp_platform/nxerp/registry.py` with its address.
+3. Create its site (`deploy/scripts/stack.sh <new> create-site`), create its NXERP Peer record on the identity site, grant access.
+4. Add its rows to the access tests; run the isolation tests T1 to T6 for it.
+
+### Restore one app after a problem
+
+1. Find its latest encrypted backup (`<dir>.tar.age`).
+2. Run `deploy/scripts/restore.sh --yes <file>` with that stack's environment (`NXERP_BACKUP_AGE_IDENTITY` pointing to your private key file).
+3. Run `deploy/scripts/stack.sh <stack> health`.
+4. The other apps are untouched.
+
+### Rotate a database password (UNVERIFIED, not rehearsed)
+
+1. In MariaDB as root for that tier: `ALTER USER '<account>'@'<host>' IDENTIFIED BY '<new password>';`.
+2. On that app's site set the new value in its site config and restart its backend, worker and scheduler.
+3. Run the app's health check and test T1/T3.
+
+### Respond to a suspected breach of one app
+
+1. Stop that stack only (`deploy/scripts/stack.sh <stack> down`, without `-v`).
+2. Rotate its database password and its peer tokens; revoke its entry on the identity site.
+3. Review its audit log and the other apps' gate denials.
+4. The other apps' data was never reachable from it (verify with T1 and T5 before you restart).
+
+## 4.4 What stays exactly the same
+
+- Frappe `/login`, two-factor authentication, password reset and the branded login page.
+- The launcher, the router and the "no access" page.
+- Roles and permissions inside ERPNext and Helpdesk, and the `nxerp` gate that enforces them on the server.
+- The customer portal's restricted view.
+- ERPNext and Helpdesk screens, reports and data (the cutover moves them; it does not change them).
+- The version pins in `deploy/versions.env` and `deploy/apps.json`.
+
+## 4.5 What you now have to operate
+
+| New thing | What to watch | How |
+| --- | --- | --- |
+| Three sites and five compose projects | all up and healthy | `deploy/scripts/stack.sh <stack> health` for each |
+| Two database servers | disk, backups, failed logins | monitoring signals in `docs/architecture-isolation/04-proof-and-validation.md` |
+| Grant provisioning | queue age, drift count | outbox status and the nightly reconcile report |
+| Customer events | failed deliveries | `Webhook Request Log` on the ERPNext site; the nightly pull is the safety net |
+| Per-app backups and keys | last backup, last restore drill, key custody | a drill per app at least every quarter |
+| Service tokens | age, who holds them | a rotation reminder per token |
+
+## 4.6 Final acceptance: how you know it worked
+
+| Check | How | Expected | Goal |
+| --- | --- | --- | --- |
+| Helpdesk's database login cannot read ERPNext tables | tests T1, T2 | denied | G1 |
+| Each login has one database grant | test T3 | one `ON <its db>.*` | G1 |
+| No app container holds the database root password | test T4 | count 0 | G1 |
+| No app can reach another app's database or cache | test T5 | blocked | G1 |
+| Only the edge publishes a port | test T6 | one | G1 |
+| One sign-in opens the apps you have access to | test T7 and a user-by-user check | no second prompt | G2 |
+| Revoking access on the identity site removes it on the app | test T8 | within the stated bound | G2 |
+| The customer API refuses callers without a valid token | test T9 | 401 or 403 | G3 |
+| A forged webhook is refused | test T10 | 401 or 403, nothing written | G3 |
+| No data was lost in the move | reconciliation report, twice | PASS | G4 |
+| A single app can be restored alone | test T11 | restore and health pass | G5 |
+| A new app can be added without touching the others | the add-an-app test and one trial app | passes | G6 |
+| Business sign-off | support lead and accountant | written | G4 |
+
+## 4.7 What you still will not have
+
+Protection against someone taking over the **server itself**, against a **misused valid login**, against a compromise of the **identity site**, and against stolen backups if the key is stored next to them. These are listed with their reducers in Section 2.9. When a trigger in Section 2.10 is met, an app moves to its own machine.
 
 ---
 
