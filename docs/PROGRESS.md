@@ -15,6 +15,7 @@ Resume point for the next session. Update this file in every PR that changes pha
 
 Branch `docs/architecture-isolation` (off `develop` at `84905cec5`). Documentation only; no code, no push, no PR. Deliverables in `docs/architecture-isolation/` (01 to 09, `evidence-log.md`, `open-questions.md`).
 Proposed (not decided): one stack and one Frappe site per app, a dedicated identity site, default-deny networks, two DB tiers. Start point that needs no decision: harden the current site (08, stage S1).
+**Blueprint (2026-11-03):** `docs/architecture-isolation/NXERP_Isolation_Blueprint.html` (and `.md`): the problem, chosen architecture, proof, impact, migration and five implementation phases, each with a Claude Code prompt and a numbered human checklist. Shared working copy had someone else's staged `feature/helpdesk-tasks-module` work: not analysed.
 **Not verified:** Docker was not running, so no dev site existed; every database-level check, every migration step and every test in 04 is UNVERIFIED. The exact commands are in `evidence-log.md` section C. Owner answers needed: `open-questions.md` Q1 to Q10 (assumptions were taken so work could continue).
 
 ## Retire the bare `/desk` gateway (2026-11-02)
