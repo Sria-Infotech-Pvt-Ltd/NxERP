@@ -13,6 +13,7 @@ Pins in force: Frappe v16.53.0, ERPNext v16.52.1, MariaDB 11.8, Redis 8.6 (`depl
 | Problem | **FACT**: all apps share **one database and one database login** (the "Shared Database" or "Integration Database" pattern). RBAC works and stays, but it cannot limit what code can read. |
 | **Selected architecture** | **Database per Application** (the "Database per Service" pattern), with **federated identity (single sign-on)** and **API-and-event integration**. Isolation style: the **bridge model**. |
 | **Database: shared or not?** | **UNSHARED.** Each app has its own database and its own database login. ERPNext's database also sits on its own server. Only the login service is shared, not a database. |
+| **Scope** | Built for **5 applications**: Helpdesk and ERPNext today, HRMS, Project Management and Budget Management planned (shown dashed, never treated as built), plus one identity site. Every diagram shows all five. |
 | Proof it is real | Used and documented by AWS, Microsoft (Azure and Power Platform), Shopify, Martin Fowler, microservices.io, and by Frappe itself (a database per site). See Section 3. |
 | What stays | RBAC, Frappe `/login`, the launcher, the router and the `nxerp` gate keep working, now on each app's own site. |
 | What changes | Three databases instead of one. Helpdesk stops writing into ERPNext and reads customer details over a versioned read-only API. Access grants are copied from the identity site to the apps. |
@@ -29,6 +30,8 @@ Pins in force: Frappe v16.53.0, ERPNext v16.52.1, MariaDB 11.8, Redis 8.6 (`depl
 | A5 | Business roles (`Agent`, `Sales User`) stay managed inside each app; the identity site grants only app access | you want one place for all roles |
 | A6 | A freeze window of up to 2 hours is acceptable for the Helpdesk cutover | shorter window needed |
 | A7 | `telephony` is used only by Helpdesk, so it lives in the Helpdesk stack | other apps need it |
+| A8 | "nxerp" in your note means the ERP app (ERPNext) inside the NXERP platform, per `CLAUDE.md`; the platform app `nxerp` runs on the identity site | you meant something else |
+| A9 | The three planned apps are HRMS, Project Management and Budget Management (named in `CLAUDE.md`); HRMS and Budget are classed **restricted** (employee and finance data), Project Management **standard** | other apps or other data classes |
 
 ---
 
@@ -65,7 +68,7 @@ Be precise about what is **not** wrong today (**FACT**): none of Helpdesk's raw 
 
 ```mermaid
 flowchart TB
-  subgraph APPS["One Frappe site"]
+  subgraph APPS["One Frappe site: every installed app"]
     direction LR
     A1["ERPNext code"]
     A2["Helpdesk code"]
@@ -87,10 +90,17 @@ flowchart TB
       T6[("User, Has Role")]
       T7[("Contact, Communication, File")]
     end
+    subgraph P["Planned apps 3 to 5 would add their tables HERE too"]
+      T8[("HRMS tables")]
+      T9[("Project Management tables")]
+      T10[("Budget tables")]
+    end
   end
   APPS --> ACC
-  ACC ==>|"can read and write ALL tables"| DB
+  ACC ==>|"can read and write ALL tables, and every new app makes it worse"| DB
   T5 -. "Helpdesk reads and writes ERPNext's Customer" .- T1
+  classDef planned stroke-dasharray:6 4
+  class P,T8,T9,T10 planned
 ```
 
 ## 1.3 Concrete cross-app access today
@@ -155,7 +165,7 @@ This problem has an established name. It is the **Shared Database** pattern, als
 
 | Shared-database problem today (**FACT**, Part 1) | What changes in the database layer |
 | --- | --- |
-| One database holds every app's tables side by side | **Three databases**: identity, Helpdesk, ERPNext. An app's tables exist only in its own database. |
+| One database holds every app's tables side by side (and every new app would add more) | **One database per app, plus the identity database**: three today (identity, Helpdesk, ERPNext), six with the three planned apps. An app's tables exist only in its own database. |
 | One database login can read and write all of them | **One login per database**, allowed on that database only. Helpdesk's login cannot even see ERPNext's database. |
 | Helpdesk code reads and writes ERPNext's `Customer` table directly (`apps/helpdesk/helpdesk/hooks.py:82-88`) | **No cross-database access at all.** Helpdesk keeps a small copy of customer names in its own database and asks ERPNext's API for details. |
 | One shared user table | **One master user table (identity database)**, copied without passwords to each app's own database |
@@ -191,7 +201,7 @@ This problem has an established name. It is the **Shared Database** pattern, als
 | --- | --- |
 | **Selected architecture** | **Database per Application** (the "Database per Service" pattern applied to NXERP's applications), also called **siloed data** or shared-nothing data ownership |
 | **Is the database shared?** | **No. UNSHARED.** Each application has its own database and its own database login. No shared tables, no shared schema, no shared database account, no cross-database query. |
-| **Is the database server shared?** | Partly, and that is allowed. The identity and Helpdesk databases are two separate databases on one "standard" MariaDB server. ERPNext's database is on its own "restricted" server. Microsoft's guidance: "Services can safely share the same physical database server. Problems occur when services share the same schema, or they read and write to the same set of database tables." (**EVIDENCE**, S2) |
+| **Is the database server shared?** | Partly, and that is allowed. Databases of normal business data (identity, Helpdesk, and later Project Management) are separate databases on one "standard" MariaDB server. Databases of finance and HR data (ERPNext, and later HRMS and Budget) are separate databases on a second, "restricted" server. Within a server every database has its own login. Microsoft's guidance: "Services can safely share the same physical database server. Problems occur when services share the same schema, or they read and write to the same set of database tables." (**EVIDENCE**, S2) |
 | **Who is the one shared thing?** | The **login**, not a database: **Federated Identity / Single Sign-On** (OAuth 2.0 authorization-code flow, as in OpenID Connect). The identity site's database holds only users and access grants. |
 | **How apps exchange data** | **API with published versioned contracts** (reads) and **event-carried state transfer** (signed webhooks that keep a small local copy). Never database access. |
 | **Overall isolation style** | The **Bridge model** (AWS SaaS Lens): the data tier is siloed per application; identity and operations are shared. |
@@ -202,9 +212,22 @@ The four levels of database sharing, and where each part of NXERP sits:
 | Level | Description | Used by |
 | --- | --- | --- |
 | 0 | Shared tables, one database, one login (the Integration Database) | **Today, all apps** (we leave this) |
-| 1 | Separate databases and separate logins on one server | **Chosen** for the identity and Helpdesk databases |
-| 2 | Separate database servers | **Chosen** for the ERPNext database |
+| 1 | Separate databases and separate logins on one server | **Chosen** inside each tier: identity, Helpdesk and Project Management on the standard server; ERPNext, HRMS and Budget on the restricted server |
+| 2 | Separate database servers | **Chosen** between the two tiers: finance and HR data never share a server with the rest |
 | 3 | Separate machines | Future option when a trigger in 2.10 is met |
+
+**Scope: this is built for five applications, not two.** Two applications are installed today. Three more are planned, and the design treats every application the same way.
+
+| # | Application | Status | Data class (assumption A9) | Database server |
+| --- | --- | --- | --- | --- |
+| 1 | Helpdesk (with telephony) | installed today | standard | standard |
+| 2 | ERPNext (the ERP app inside NXERP; you call it "nxerp", see assumption A8) | installed today | restricted (finance) | restricted |
+| 3 | HRMS | **planned, not installed** | restricted (employee data, payroll) | restricted |
+| 4 | Project Management | **planned, not installed** | standard | standard |
+| 5 | Budget Management | **planned, not installed** | restricted (finance) | restricted |
+| | Identity site (the platform app `nxerp`) | built in Phases 2 and 3 | standard (users, passwords) | standard |
+
+Planned apps appear in every diagram with a **dashed outline** and the word "planned". Nothing is built, installed or shown to users for them (the repository rule in `CLAUDE.md`); the design only guarantees that adding each one repeats the same short routine (Section 2.8) and touches no existing app.
 
 ### 2.2 The named concepts we use, and where each appears
 
@@ -232,9 +255,54 @@ The four levels of database sharing, and where each part of NXERP sits:
 | **Consequences** | A flaw in Helpdesk exposes only Helpdesk's database. There are more things to run (three sites, two database servers). Helpdesk can no longer write into ERPNext. Backups, restores and schema changes become per application. |
 | **Alternatives considered** | Section 2.11. |
 
-### 2.4 The system, from the outside and from the inside
+### 2.4 The system: the full picture first, then simpler views
 
-**Level 1: the system and the people who use it**
+**The full picture.** Read it from top to bottom: each horizontal band is a **layer**, and each column is a **site**. Bold arrows are database logins (one per site). Thin lines are caches and files. Dashed arrows between sites are the only app-to-app channels (A = access grants, C = a read-only contract). Dashed outlines are **planned** apps (3 to 5). The columns are grouped by database tier, so the two database servers sit side by side. The picture is generated from the list of apps, so adding an app adds a column. Notice what repeats for every app: its own site, its own Redis cache and queue, its own database and login, its own files volume.
+
+![Full picture: seven layers, one column per site, five applications plus the identity site](diagrams/fullpicture.svg)
+
+**Life of a request through the layers** (the numbered circles on the Helpdesk column of the picture):
+
+| # | Step | Layer | What happens |
+| --- | --- | --- | --- |
+| 1 | A user opens a web address | Access | HTTPS reaches the host proxy, then the edge proxy |
+| 2 | The edge routes by address | Access to application | the request goes to that app's site only |
+| 3 | The app checks access | Application | the RBAC gate: signed in, enabled, has the role for this app |
+| 4 | The app checks its own cache | Cache and queue | its own Redis cache; no other app's cache is reachable |
+| 5 | The app reads or writes its data | Databases | with its own login, on its own database only |
+| 6 | The app reads or stores files | Files and secrets | its own volume |
+| 7 | Slow work is queued | Cache and queue | a job in the app's own Redis queue; its own worker runs it and writes to its own database |
+
+**What each layer is, and how it changes**
+
+| Layer | What it contains | Today (one shared setup) | After (this design) |
+| --- | --- | --- | --- |
+| 1 Access | browsers, HTTPS certificates, the edge proxy | one proxy pinned to one site | one edge proxy routing by web address to any number of sites (stateless; shared) |
+| 2 Identity plane | login, OAuth provider, access grants | inside the one site | one identity site, no business data |
+| 3 Applications | web app, websocket, worker, scheduler | one process runs every app | one site per app: 5 apps and 6 sites in all |
+| 4 Cache and queue | Redis cache, Redis queue | **one cache, one queue, one worker, one scheduler for everything** | **one cache and one queue per site**, never shared |
+| 5 Databases | MariaDB servers, databases, logins | **one database, one login, one server** | **one database and one login per site; two servers by data class** |
+| 6 Files and secrets | uploads, search index, `site_config`, passwords | one shared volume | one volume per site |
+| 7 Operations | backup, secrets, monitoring, deploy | one backup of everything | per database and per site |
+
+**Zoom: inside one app's stack, the database and cache path.** Every application, today's and planned, has exactly this inside. Only the database server (standard or restricted) differs.
+
+![Zoom: inside one stack, the database and cache path (every app has exactly this)](diagrams/stackzoom.svg)
+
+| Component | What it holds | Survives a restart? | Today | After | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| MariaDB server | databases | yes (disk volume) | 1 server for everything | 2 servers: standard and restricted | **FACT**: one `mariadb` service in `deploy/docker/compose/staging-like/compose.yaml:25` |
+| App database | every table of one app | yes | 1 database for all apps | 1 per app, plus the identity database | **FACT**: `deploy/bootstrap/bootstrap.sh:134-135` |
+| Database login | the rights to that database | n/a | 1 login for all | 1 per database, database-level grant only | **EVIDENCE**: Frappe source (S14) |
+| Redis cache | Frappe's cache. Keys are prefixed by the database name on one Redis, so a prefix is not a boundary. Whether user sessions live here is unverified | no (memory only) | 1 shared | 1 per site | **FACT**: `redis-cache` has no persistence in the compose file; prefix behaviour is agent-read from Frappe source; sessions are **UNRESOLVED** (appendix U7) |
+| Redis queue | background jobs (queues `short`, `default`, `long`) and live-update messages (socket.io uses this Redis unless another is configured) | yes (`--appendonly yes`) | 1 shared | 1 per site | **FACT**: `deploy/docker/compose/staging-like/compose.yaml:47-52`, `deploy/docker/entrypoint.sh:14` |
+| Background worker | runs the queued jobs for every site of the bench | n/a | 1 for everything | 1 per site | **FACT**: `compose.yaml:113-117` |
+| Scheduler | timed jobs; Frappe runs one scheduler process per bench | n/a | 1 for everything | 1 per site | **FACT**: `compose.yaml:119-123`; per-bench behaviour is agent-read from Frappe source |
+| Files and secrets volume | uploads, search index, `site_config.json` with the database password and `encryption_key` | yes | 1 shared volume | 1 per site | **FACT**: `compose.yaml:19,141` |
+| Customer-details cache (NEW) | a 5-minute copy of a small ERPNext answer | no | n/a | in Helpdesk's own Redis cache | design (Phase 4) |
+| Outbox table (NEW) | access-grant messages waiting for delivery | yes | n/a | in the identity database | design (Phase 3) |
+
+**The system and the people who use it, with all five apps**
 
 ```mermaid
 flowchart LR
@@ -242,21 +310,28 @@ flowchart LR
   cust(["Customer"])
   erpu(["ERP user"])
   adm(["Administrator"])
-  subgraph NX["NXERP"]
+  subgraph NX["NXERP platform"]
     ID["Identity site: one login, who may open which app"]
-    HD["Helpdesk site"]
-    ERP["ERPNext site"]
+    subgraph APPS["Applications: each has its own site, database, cache and queue"]
+      HD["APP 1 Helpdesk"]
+      ERP["APP 2 ERPNext"]
+      A3["APP 3 HRMS (planned)"]
+      A4["APP 4 Project Management (planned)"]
+      A5["APP 5 Budget Management (planned)"]
+    end
   end
   agent --> ID
   cust --> ID
   erpu --> ID
   adm --> ID
-  ID -->|"signed-in user, no second password"| HD
-  ID -->|"signed-in user, no second password"| ERP
-  HD -->|"read-only customer details"| ERP
+  ID -->|"signed-in user, no second password"| APPS
+  HD -->|"read-only customer details (today)"| ERP
+  A5 -. "example of a possible future contract: read-only" .-> ERP
+  classDef planned stroke-dasharray:6 4
+  class A3,A4,A5 planned
 ```
 
-**Level 2: the parts inside, with their databases**
+**The parts inside, with their databases, for all five apps**
 
 ```mermaid
 flowchart TB
@@ -264,41 +339,64 @@ flowchart TB
   edge --> idapp
   edge --> hdapp
   edge --> erpapp
+  edge --> a3app
+  edge --> a4app
+  edge --> a5app
   subgraph IDS["Identity stack"]
-    idapp["Identity site: web app, workers, own cache, files and passwords"]
+    idapp["Identity site: web, workers, own cache and queue, files"]
   end
-  subgraph HDS["Helpdesk stack"]
-    hdapp["Helpdesk site: web app, workers, own cache, files and passwords"]
+  subgraph HDS["APP 1 Helpdesk stack"]
+    hdapp["Helpdesk site: web, workers, own cache and queue, files"]
   end
-  subgraph ERPS["ERPNext stack"]
-    erpapp["ERPNext site: web app, workers, own cache, files and passwords"]
+  subgraph ERPS["APP 2 ERPNext stack"]
+    erpapp["ERPNext site: web, workers, own cache and queue, files"]
+  end
+  subgraph S3["APP 3 HRMS stack (planned)"]
+    a3app["HRMS site: same template"]
+  end
+  subgraph S4["APP 4 Project Management stack (planned)"]
+    a4app["Project Management site: same template"]
+  end
+  subgraph S5["APP 5 Budget stack (planned)"]
+    a5app["Budget site: same template"]
   end
   subgraph STD["Standard database server"]
     dbid[("Identity database")]
     dbhd[("Helpdesk database")]
+    dbpm[("Project Management database")]
   end
   subgraph RES["Restricted database server"]
     dberp[("ERPNext database")]
+    dbhr[("HRMS database")]
+    dbbu[("Budget database")]
   end
-  idapp ==>|"login: account_id"| dbid
-  hdapp ==>|"login: account_hd"| dbhd
-  erpapp ==>|"login: account_erp"| dberp
+  idapp ==>|"account_id"| dbid
+  hdapp ==>|"account_hd"| dbhd
+  erpapp ==>|"account_erp"| dberp
+  a3app ==>|"account_hrms"| dbhr
+  a4app ==>|"account_pm"| dbpm
+  a5app ==>|"account_budget"| dbbu
+  classDef planned stroke-dasharray:6 4
+  class S3,S4,S5,a3app,a4app,a5app,dbpm,dbhr,dbbu planned
 ```
 
-Plain reading: each app site talks to exactly one database, with exactly one login (bold arrows). Both database servers sit on private networks with no route to the internet or to other stacks. Each stack also has its own cache, files and passwords. The only app-to-app channels (grants, customer details, customer changes) are in the level 1 picture above and in the flows in 2.7.
+Plain reading: each app site talks to exactly one database, with exactly one login (bold arrows). Both database servers sit on private networks with no route to the internet or to other stacks. Each stack also has its own cache, files and passwords. The only app-to-app channels (grants, read-only contracts, signed events) are in the full picture above and in the flows in 2.7.
 
 ### 2.5 The database layer in detail
 
-**Which login may use which database.** The **database access control matrix** (this is the shared-database fix, shown as a table):
+**Which login may use which database.** The **database access control matrix** (this is the shared-database fix, shown as a table). It has one row and one column per site. A new app adds one row and one column, denied for everyone else.
 
-| Database login | Identity database | Helpdesk database | ERPNext database |
-| --- | --- | --- | --- |
-| `account_id` (identity site) | **ALL (own)** | denied | denied |
-| `account_hd` (Helpdesk site) | denied | **ALL (own)** | denied |
-| `account_erp` (ERPNext site) | denied | denied | **ALL (own)** |
-| database root (admin) | held only by a one-time "create site" run and by the infrastructure owner; **not in any running app container** | same | same |
+| Database login | Identity | Helpdesk | ERPNext | HRMS (planned) | Project Mgmt (planned) | Budget (planned) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `account_id` (identity site) | **ALL (own)** | denied | denied | denied | denied | denied |
+| `account_hd` (Helpdesk site) | denied | **ALL (own)** | denied | denied | denied | denied |
+| `account_erp` (ERPNext site) | denied | denied | **ALL (own)** | denied | denied | denied |
+| `account_hrms` (HRMS site) | denied | denied | denied | **ALL (own)** | denied | denied |
+| `account_pm` (Project Mgmt site) | denied | denied | denied | denied | **ALL (own)** | denied |
+| `account_budget` (Budget site) | denied | denied | denied | denied | denied | **ALL (own)** |
+| database root (admin) | held only by a one-time "create site" run and by the infrastructure owner; **not in any running app container** | same | same | same | same | same |
 
-("ALL (own)" means all privileges on that one database and no global privilege. Frappe creates exactly this when it creates a site: **EVIDENCE**, source S14. Real account names are generated; `account_*` is a label.)
+("ALL (own)" means all privileges on that one database and no global privilege. Frappe creates exactly this when it creates a site: **EVIDENCE**, source S14. Real account names are generated; `account_*` is a label. The identity, Helpdesk and Project Management databases sit on the standard server and the other three on the restricted server, so a login from one server's tier is also unreachable from the other tier's network.)
 
 **Rules that keep the matrix true**
 
@@ -464,26 +562,67 @@ erDiagram
   "User" ||--o{ "Has Role" : "has"
 ```
 
-**What links the three databases?** Not foreign keys, and not queries. Only **identifiers stored as plain values** and resolved through an API:
+**Every planned app repeats this pattern.** A future app's database holds its own business tables, a copy of the users (no passwords) with their roles, and, only where a contract exists, a small local copy of another app's record with that record's plain ID.
+
+```mermaid
+erDiagram
+  "App business tables" {
+    string name PK "this app's own data (for example tickets, invoices, leave, tasks, budgets)"
+    string owner "who created it"
+  }
+  "Local copy of another app's record" {
+    string name PK
+    string source_id "opaque ID of the record in the owning app, no foreign key"
+    string summary "small fields the contract allows"
+  }
+  "User" {
+    string name PK "email, copy without password"
+    int enabled
+  }
+  "Has Role" {
+    string parent FK "User"
+    string role "NXERP Access: this app, plus this app's own roles"
+  }
+  "NXERP Peer" {
+    string app_key PK "a provider app this app may call"
+    string internal_url
+    string api_key
+    string api_secret "encrypted"
+  }
+  "App business tables" }o--o| "Local copy of another app's record" : "optional reference by plain ID"
+  "App business tables" }o--o| "User" : "owner"
+  "User" ||--o{ "Has Role" : "has"
+  "NXERP Peer" ||--o{ "Local copy of another app's record" : "filled from"
+```
+
+**What links the databases?** Not foreign keys, and not queries. Only **identifiers stored as plain values** and resolved through an API:
 
 ```mermaid
 flowchart LR
   subgraph DBID["Identity database"]
-    U1["User.name = the email"]
+    U1["User.name = the email: the master user list"]
   end
-  subgraph DBHD["Helpdesk database"]
-    U2["User.name = the same email (copy, no password)"]
+  subgraph DBHD["APP 1 Helpdesk database"]
+    U2["User.name = same email (copy, no password)"]
     TK["HD Ticket.customer"]
     HC["HD Customer.erpnext_customer"]
   end
-  subgraph DBERP["ERPNext database"]
-    U3["User.name = the same email (copy, no password)"]
+  subgraph DBERP["APP 2 ERPNext database"]
+    U3["User.name = same email (copy, no password)"]
     CU["Customer.name"]
+  end
+  subgraph DBN["APPS 3 to 5 (planned)"]
+    U4["User.name = same email (copy, no password)"]
+    X["Own tables, plus plain IDs of other apps' records only where a contract exists"]
   end
   U1 -. "copied by access-grant provisioning (API)" .-> U2
   U1 -. "copied by access-grant provisioning (API)" .-> U3
+  U1 -. "copied by access-grant provisioning (API)" .-> U4
   TK --> HC
   HC -. "plain text ID, resolved by the read-only API, no foreign key" .-> CU
+  X -. "example: a plain ID resolved through the owner's read-only API" .-> CU
+  classDef planned stroke-dasharray:6 4
+  class DBN,U4,X planned
 ```
 
 **Who owns each kind of data (single source of truth)**
@@ -495,18 +634,21 @@ flowchart LR
 | Customer master, invoices, ledger | ERPNext site | ERPNext database | Helpdesk: read-only API and a signed-event mirror |
 | Customer name and type, as seen by Helpdesk | ERPNext (source), Helpdesk keeps a copy | Helpdesk database (`HD Customer`) | n/a |
 | Tickets, messages, attachments, SLAs | Helpdesk site | Helpdesk database | nobody |
+| Employees, leave, payroll (planned) | HRMS site | HRMS database | other apps only through a registered read-only contract |
+| Projects and tasks (planned) | Project Management site | Project Management database | same |
+| Budgets and approvals (planned) | Budget site | Budget database | same |
 | Contacts used in tickets | Helpdesk site (its own `Contact` table) | Helpdesk database | nobody |
 
 Note: Frappe creates its core tables (`User`, `Contact`, `Communication`, `File`) in every database. They have the same names and different rows in each database; none of them is shared.
 
 ### 2.7 How data flows, end to end
 
-**The big picture: a data-flow diagram.** Rounded shapes are people and outside systems, boxes are processes, and cylinders are the three databases. **A process reads and writes only its own site's database.** Flows between sites go from process to process, over an API (bold arrows A, C, D, E; dashed arrow B). There is no arrow from any process to another site's database, because no such path exists.
+**The big picture: a data-flow diagram.** Rounded shapes are people and outside systems, boxes are processes, and cylinders are the three databases. **A process reads and writes only its own site's database.** Flows between sites go from process to process, over an API (bold arrows A, C, D, E; dashed arrow B). The dashed box is the same pattern repeated for each planned app. There is no arrow from any process to another site's database, because no such path exists.
 
 ```mermaid
 flowchart TB
   adm(["Administrator"])
-  usr(["Agent or customer"])
+  usr(["Agent, customer or other user"])
   mail(["Mail server"])
   subgraph IDS["Identity site"]
     direction LR
@@ -514,32 +656,44 @@ flowchart TB
     P2["P2 Manage access"]
     D1[("D1 Identity database")]
   end
-  subgraph HDS["Helpdesk site"]
+  subgraph HDS["APP 1 Helpdesk site"]
     direction LR
     P3["P3 Handle tickets, show customer details"]
     D2[("D2 Helpdesk database")]
   end
-  subgraph ERPS["ERPNext site"]
+  subgraph ERPS["APP 2 ERPNext site"]
     direction LR
     P4["P4 Serve and announce customer data"]
     D3[("D3 ERPNext database")]
   end
+  subgraph FUT["APPS 3 to 5 (planned): same pattern for each"]
+    direction LR
+    P5["P5 The app's own processes"]
+    D4[("D4 The app's own database")]
+  end
   usr -->|"password, 2FA"| P1
   usr -->|"tickets"| P3
   mail -->|"support email"| P3
+  usr -->|"work in the app"| P5
   adm -->|"grant or revoke access"| P2
   P1 <-->|"users, password hashes, roles"| D1
   P2 -->|"roles and outbox"| D1
   P2 ==>|"A: access grant (API)"| P3
+  P2 ==>|"A: access grant (API)"| P5
   P1 -.->|"B: who is this? (API)"| P3
+  P1 -.->|"B: who is this? (API)"| P5
   P3 <-->|"tickets, messages, files, customer copy, users"| D2
   P3 ==>|"C: read-only customer request (API)"| P4
   P4 ==>|"D: small answer (API)"| P3
   P4 ==>|"E: customer changed, signed webhook (API)"| P3
   P4 <-->|"customers, invoices, ledger"| D3
+  P5 <-->|"the app's own data and user copy"| D4
+  P5 ==>|"C: read-only request, only where a contract exists"| P4
+  classDef planned stroke-dasharray:6 4
+  class FUT,P5,D4 planned
 ```
 
-**Flow 1. Give someone access to Helpdesk.** The change is written in the identity database, queued, and delivered to the Helpdesk database through the Helpdesk site's API.
+**Flow 1. Give someone access to an app (shown for any app: Helpdesk, ERPNext or a planned one).** The change is written in the identity database, queued, and delivered to the Helpdesk database through the Helpdesk site's API.
 
 ```mermaid
 sequenceDiagram
@@ -547,42 +701,42 @@ sequenceDiagram
   actor Adm as Administrator
   participant IS as Identity site
   participant IDB as Identity database
-  participant HS as Helpdesk site
-  participant HDB as Helpdesk database
-  Adm->>IS: give user@example.test access to Helpdesk
-  IS->>IDB: write role NXERP Access: Helpdesk on the user
-  IS->>IDB: write outbox row: enable this user on Helpdesk
+  participant AS as App site (Helpdesk, ERPNext or any other app)
+  participant ADB as That app's own database
+  Adm->>IS: give user@example.test access to the app
+  IS->>IDB: write the role NXERP Access for that app on the user
+  IS->>IDB: write an outbox row: enable this user on that app
   IS-->>Adm: saved
   Note over IS,IDB: a background job picks up the outbox row
-  IS->>HS: provision_user (service token, idempotency key)
-  HS->>HDB: create or enable the user, add the role (no password)
-  HS-->>IS: ok
+  IS->>AS: provision_user (service token, idempotency key)
+  AS->>ADB: create or enable the user, add the role (no password)
+  AS-->>IS: ok
   IS->>IDB: mark the outbox row sent
-  Note over IS,HS: every night both user lists are compared and differences repaired
+  Note over IS,AS: every night both user lists are compared and differences repaired
 ```
 
-**Flow 2. Sign in once, open Helpdesk.** The password is checked only against the identity database. The Helpdesk database is asked only "is this user enabled here, with which roles?"
+**Flow 2. Sign in once, open any app.** The password is checked only against the identity database. That app's database is asked only "is this user enabled here, with which roles?"
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor U as User
-  participant HS as Helpdesk site
+  participant AS as App site (Helpdesk, ERPNext or any other app)
   participant IS as Identity site
   participant IDB as Identity database
-  participant HDB as Helpdesk database
-  U->>HS: open the Helpdesk address
-  HS-->>U: not signed in: go to the identity site
+  participant ADB as That app's own database
+  U->>AS: open the app's address
+  AS-->>U: not signed in: go to the identity site
   U->>IS: password (and 2FA if set)
   IS->>IDB: read user, check password hash and 2FA secret
   IDB-->>IS: ok
-  IS-->>U: back to Helpdesk with a one-time code
-  U->>HS: here is the code
-  HS->>IS: who is this? (server to server)
-  IS-->>HS: name and email
-  HS->>HDB: read user: enabled here? which roles?
-  HDB-->>HS: enabled, has NXERP Access: Helpdesk
-  HS-->>U: signed in to Helpdesk
+  IS-->>U: back to the app with a one-time code
+  U->>AS: here is the code
+  AS->>IS: who is this? (server to server)
+  IS-->>AS: name and email
+  AS->>ADB: read user: enabled here? which roles?
+  ADB-->>AS: enabled, has the NXERP Access role for this app
+  AS-->>U: signed in to the app
 ```
 
 **Flow 3. A customer emails support.** Everything stays inside the Helpdesk database. No other database is touched.
@@ -602,7 +756,7 @@ sequenceDiagram
   HS-->>C: acknowledgement email
 ```
 
-**Flow 4. An agent opens a ticket and needs customer details from ERPNext.** The only cross-application read, and it goes through an API.
+**Flow 4. An agent opens a ticket and needs customer details from ERPNext.** The only cross-application read today, and it goes through an API. Any future pair of apps would follow this same pattern, and only after a contract is registered (the matrix in 2.8).
 
 ```mermaid
 sequenceDiagram
@@ -645,7 +799,28 @@ sequenceDiagram
   Note over ES,HS: if the message is lost, a nightly pull from ERPNext repairs the copy
 ```
 
-**Summary of the five flows: what is read and written where**
+**Flow 6. A new app joins (apps 3 to 5, and any later app).** This is how the design stays cheap to extend: the same few steps, and nothing existing changes.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Ops as Operator
+  participant TPL as Stack template (stack.sh)
+  participant DBS as Database server (standard or restricted)
+  participant NA as New app site
+  participant IS as Identity site
+  participant IDB as Identity database
+  Ops->>TPL: copy the env file and add one line to the stack list
+  TPL->>DBS: one-time create-site run: create the database and its own login (root used only here)
+  TPL->>NA: start web, workers, own Redis cache and queue, own files volume
+  Ops->>IS: register the app (NXERP Peer) and its OAuth client
+  IS->>IDB: write the Peer row (address, token and secret encrypted)
+  IS->>NA: provision the users who may open it (Flow 1)
+  Ops->>NA: run isolation tests T1 to T6 for the new database and login
+  Note over Ops,NA: no existing app, database, cache or login is touched
+```
+
+**Summary of the six flows: what is read and written where**
 
 | Flow | Reads from | Writes to | Crosses a database boundary? |
 | --- | --- | --- | --- |
@@ -654,17 +829,53 @@ sequenceDiagram
 | 3 Ticket from email | Helpdesk database | Helpdesk database | No |
 | 4 Customer details | Helpdesk database, ERPNext database | Helpdesk cache | Yes, one read-only API call |
 | 5 Customer changed | ERPNext database | ERPNext database, then Helpdesk database (the copy) | Yes, signed message |
+| 6 A new app joins | identity database (register the app) | the new app's own database and files, and the identity database (the Peer row) | No existing database is touched |
 
 **Backups follow the same boundaries.** Each database gets its own encrypted backup and its own restore. Restoring Helpdesk never touches ERPNext (Phase 1 and Section 6).
 
-### 2.8 How a new app is added
+### 2.8 How a new app is added (apps 3, 4, 5 and beyond)
 
-1. Copy an environment template (Phase 2) and give the new app its own site name, its own database and database login, and a database server tier.
-2. Add one entry for it to the app registry in `apps/nxerp_platform/nxerp/registry.py`, with its web address.
-3. Create its site, then grant access from the identity site.
-4. Add its rows to the access tests in `apps/nxerp_platform/nxerp/tests/test_access_matrix.py`. Its database login appears as a new row and a new column of the access matrix in 2.5, denied for everyone else.
+The routine is the same for every app, and **no existing app, database, cache or login is touched**. (Flow 6 in 2.7 shows it as a picture.)
 
-No existing app or database is touched.
+| Step | What you do | Where |
+| --- | --- | --- |
+| 1 | Name the app and choose its tier from 2.10 (standard or restricted) | one new line in `deploy/env/isolated/stacks.list` (NEW) |
+| 2 | Copy the generic template and fill in the site name, the apps to install, the database server and fresh passwords | `deploy/env/isolated/app.env.example` (NEW) to `deploy/env/isolated/<name>.env` |
+| 3 | Create the site and start it | `deploy/scripts/stack.sh <name> create-site`, then `up` |
+| 4 | Regenerate the edge proxy configuration and reload it (no hand edits) | `deploy/scripts/edge-gen.sh` (NEW), then `stack.sh edge up` |
+| 5 | Add one entry to the app registry; register the app and its OAuth client on the identity site | `apps/nxerp_platform/nxerp/registry.py`; the NXERP Peer screen |
+| 6 | Grant access (Flow 1) | the identity site |
+| 7 | Run the isolation tests T1 to T6; the new login appears as a new row and column in the matrix in 2.5 | `scripts/isolation_audit.sh` |
+| 8 | Add the app's backup schedule and monitoring | per database |
+
+**What each app gets, and what is shared**
+
+| Each app has its own (never shared) | Shared by all apps |
+| --- | --- |
+| site and web address; database and database login; Redis cache; Redis queue; background worker; scheduler; websocket; files and secrets volume; backup job; NXERP Peer record; OAuth client; registry entry | the edge proxy; the identity site; a database **server** within its tier (not a database); the host machine |
+
+**Footprint: what it costs as apps are added.** A site runs 6 long-running containers (web, websocket, worker, scheduler, Redis cache, Redis queue; **FACT**: the services in `deploy/docker/compose/staging-like/compose.yaml`). These counts are **JUDGMENT** (arithmetic from that file):
+
+| | Today (staging-like) | After, 2 apps | After, 5 apps |
+| --- | --- | --- | --- |
+| Sites (including the identity site) | 1 | 3 | 6 |
+| App containers (6 per site) | 6 | 18 | 36 |
+| Database servers | 1 | 2 | 2 |
+| Edge proxy | 1 | 1 | 1 |
+| Long-running containers in total | 8 | 21 | 39 |
+| Databases and database logins | 1 and 1 | 3 and 3 | 6 and 6 |
+
+The cost grows in a straight line, about 6 containers and 1 database per app. The sources say the same: the pattern trades more things to run for isolation and loose coupling (S1, S11). If memory becomes a problem the answer is container limits first, and only later a bigger host or an extra machine (2.10). Do not share Redis between apps to save memory: that is how the cache layer stops being a boundary.
+
+**App-to-app contract matrix.** An app may call another only through a **registered, versioned, read-only contract**. Every other cell stays empty until someone deliberately adds one (owner approval, a written contract, tests).
+
+| Consumer \ Provider | Helpdesk | ERPNext | HRMS | Project Mgmt | Budget |
+| --- | --- | --- | --- | --- | --- |
+| Helpdesk | n/a | `customer_context` v1 and customer events (read-only) | none | none | none |
+| ERPNext | none | n/a | none | none | none |
+| HRMS (planned) | none | none | n/a | none | none |
+| Project Mgmt (planned) | none | none | none | n/a | none |
+| Budget (planned) | none | none | none | none | n/a |
 
 ### 2.9 What can go wrong, and what is not protected
 
@@ -672,12 +883,13 @@ No existing app or database is touched.
 flowchart LR
   F1["Identity site down"] --> M1["New logins fail; people already signed in continue until their session ends"]
   F2["Access grant not delivered"] --> M2["User is not created on the app, so denied; retry and the nightly check fix it"]
-  F3["ERPNext down"] --> M3["Helpdesk shows the customer name only; no ticket lost"]
-  F4["Service token leaked"] --> M4["Read-only small answer only; rotate the token"]
-  F5["Database admin password leaked"] --> M5["Reaches one database server only"]
+  F3["Any one app down"] --> M3["Other apps keep working; an app that reads it shows its local copy; no data lost"]
+  F4["Service token leaked"] --> M4["It can only read a small answer from one provider; rotate the token"]
+  F5["Database admin password leaked"] --> M5["Reaches one database server only (standard or restricted)"]
   F6["Server itself compromised"] --> M6["NOT PROTECTED: every app on that server"]
   F7["Grants out of sync"] --> M7["Nightly check reports and repairs"]
-  F8["Webhook lost"] --> M8["Nightly pull repairs the customer copy"]
+  F8["Webhook lost"] --> M8["Nightly pull repairs the local copy"]
+  F9["One app's Redis lost"] --> M9["That app only: cache refills; queued jobs are on disk in the queue; other apps unaffected"]
 ```
 
 | Not protected | Why | What reduces the risk |
@@ -687,15 +899,15 @@ flowchart LR
 | A **valid user misusing** their own access | access is by role | RBAC, audit, the `nxerp` gate |
 | An **infrastructure admin** who holds database admin passwords or backups | they exist | separate custodians; backup key kept apart |
 | A bug in **Frappe itself** | the same code runs in every app | each app yields only its own database; pinned versions; upstream-security runbook |
-| **Overload** of the shared machine or standard database server | no resource limits today | container limits, connection limits, the restricted server for ERPNext |
+| **Overload** of the shared machine or a database server | no resource limits today | container limits, connection limits, the two tiers; more apps mean more containers (2.8) |
 | **Stolen backups** | backups hold data and `encryption_key` | encrypted backups (Phase 1) |
 
 ### 2.10 When an app should move to stronger separation
 
 | Level | Move an app here when |
 | --- | --- |
-| 1: own database on the standard server (default) | normal business data |
-| 2: own database server (restricted) | it holds payroll, tax, bank or other regulated data, or is internet-facing and holds finance data, or needs a different restore time |
+| 1: own database on the standard server (default) | normal business data. In this plan: identity, Helpdesk, Project Management |
+| 2: the restricted server | it holds payroll, tax, bank or other regulated data, or is internet-facing and holds finance data, or needs a different restore time. In this plan: ERPNext now; HRMS (employee data) and Budget Management (finance) when they arrive |
 | 3: own machine | a client or regulator demands physical separation, or a separate admin team runs it, or it needs more resources than limits can give |
 
 ### 2.11 Alternatives we rejected
@@ -739,6 +951,7 @@ This section answers one question: **is "Database per Application, with one fede
 | **C** | Applications should exchange data through **APIs and events**, not through each other's tables. |
 | **D** | Two databases on the **same server** is acceptable, as long as they do not share schemas or tables. |
 | **E** | The **shared database** is the recognised problem, and the cause of the symptoms in Part 1. |
+| **F** | The pattern **scales to many applications** (we plan five, and more later), with a cost that grows per application. |
 
 ### 3.2 The real-world evidence
 
@@ -772,6 +985,7 @@ This section answers one question: **is "Database per Application, with one fede
 | **C.** Exchange data through APIs and events | S1, S2, S7, S10 | **Supported** |
 | **D.** Same server is fine, shared schema is not | S2, S11 | **Supported** by one official source and one practitioner source; our restricted ERPNext server follows S11's "server per service" |
 | **E.** The shared database is the recognised problem | S3, S4, S9 | **Supported** |
+| **F.** It scales to many apps | S1, S2, S6, S11 | **Supported, with a stated cost**: the sources describe the pattern for any number of services and Shopify runs many isolated pods; they also name the cost (more databases to operate, harder cross-app queries), which Section 2.8 quantifies for five apps |
 
 ### 3.4 Where the evidence is thin, and what does not transfer
 
@@ -857,7 +1071,7 @@ Paths were discovered in the repository. **JUDGMENT** on the amount of change; t
 
 | Item | Path (NEW, follows existing naming) |
 | --- | --- |
-| Isolated deploy files | `deploy/docker/compose/isolated/` (`db.compose.yaml`, `stack.compose.yaml`, `edge.compose.yaml`, `edge/nginx.conf.template`), `deploy/env/isolated/` (`db.env.example`, `id.env.example`, `erp.env.example`, `hd.env.example`), `deploy/scripts/stack.sh` |
+| Isolated deploy files | `deploy/docker/compose/isolated/` (`db.compose.yaml`, `stack.compose.yaml`, `edge.compose.yaml`, `edge/nginx.conf.template`), `deploy/env/isolated/` (`db.env.example`, `id.env.example`, `erp.env.example`, `hd.env.example`, `app.env.example` for any further app, `stacks.list.example`), `deploy/scripts/stack.sh`, `deploy/scripts/edge-gen.sh` (generates the edge for any number of apps) |
 | Federation (platform code) | `apps/nxerp_platform/nxerp/federation/` (`__init__.py`, `api.py`, `outbox.py`, `reconcile.py`) and DocTypes `NXERP Provisioning Outbox`, `NXERP Peer` under `apps/nxerp_platform/nxerp/nxerp_platform/doctype/` (module name `NXERP Platform` from `modules.txt`) |
 | ERP bridge, provider side | `apps/nxerp_platform/nxerp/bridge/` (`__init__.py`, `v1.py`); no import of `erpnext` (same rule Helpdesk follows today) |
 | Helpdesk consumer | `apps/helpdesk/helpdesk/integrations/erpnext/events.py`, `bridge_client.py` |
@@ -962,11 +1176,14 @@ See the appendix at the end of the document: every item there has a command. The
 
 ```mermaid
 flowchart LR
-  P1["PHASE 1: Measure and harden"] --> P2["PHASE 2: Build the empty separate environments"]
+  P1["PHASE 1: Measure and harden"] --> P2["PHASE 2: Build the empty separate environments, from one template"]
   P2 --> P3["PHASE 3: One login across the sites"]
   P3 --> P4["PHASE 4: Replace Helpdesk's reach into ERPNext"]
   P4 --> P5["PHASE 5: Move live data and switch over"]
   P5 --> END["DONE: isolated apps, one login"]
+  END -.-> NEXT["NEXT, not part of these phases: apps 3 to 5 (HRMS, Project Management, Budget) join using the same template"]
+  classDef planned stroke-dasharray:6 4
+  class NEXT planned
 ```
 
 Phases 1 to 4 never touch the live system's data. They build and prove the new design next to the old one. **Only Phase 5 changes what your users and clients use**, and it has a rehearsed way back until the decision point D.
@@ -974,7 +1191,7 @@ Phases 1 to 4 never touch the live system's data. They build and prove the new d
 | Phase | Name | After it, you have | Claude Code does | You do | Proof it worked | Touches the live system? | Can you undo it? |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1** | Measure and harden | the real facts about today's database; encrypted, tested backups; the decisions written down | audit script, backup encryption, decision record, templates | take a backup copy, restore it on a scratch machine, run the queries, schedule backups, confirm decisions | baseline audit output; a passed restore drill | only a nightly backup job | yes, remove the job |
-| **2** | Build the empty separate environments | three empty sites (identity, ERPNext, Helpdesk), two database servers, private networks, one edge proxy | compose files, `stack.sh`, edge config, isolation tests | server, DNS names, certificates, firewall, secrets, start everything | tests T1 to T6 pass | no: new things beside the old | yes, stop the new things |
+| **2** | Build the empty separate environments | three empty sites (identity, ERPNext, Helpdesk), two database servers, private networks, one edge proxy, **and a reusable template** proven with three throwaway stand-in apps, so apps 3 to 5 join without touching anything | compose files, `stack.sh`, edge config, isolation tests | server, DNS names, certificates, firewall, secrets, start everything | tests T1 to T6 pass | no: new things beside the old | yes, stop the new things |
 | **3** | One login across the sites | the identity site; single sign-on; access grants copied to app sites | federation code, registry and routing changes, tests | service users and keys, OAuth client, test user, switch off local login last | tests T7 and T8 pass | no: staging only | yes, one setting switches it off |
 | **4** | Replace Helpdesk's reach into ERPNext | read-only customer API and signed change events; Helpdesk no longer writes to ERPNext | bridge code on both sides, contract tests | service users and keys, install webhooks, test with a fake customer | tests T9 and T10 pass | no: staging only | yes, one setting switches it off |
 | **5** | Move live data and switch over | Helpdesk and identity live on the new sites; ERPNext on its own database server; old shared setup retired | migration tools, runbooks, redirect rules, retirement of old code | rehearsals, announcement, the cutover, canary, decision point D, ERP move | reconciliation PASS; T1 to T6 on production | **yes: this is the cutover** | until D; after D only forward |
@@ -990,7 +1207,7 @@ These are the six results you expect at the end. Every phase has a part in at le
 | **G3** | Apps exchange data only through controlled channels | n/a | creates the private channel | grants channel | customer-details channel | removes old hooks | T9, T10 |
 | **G4** | Live data is kept, and the switch can be undone until D | tests restore | n/a | n/a | n/a | rehearsed cutover, delta rollback | reconciliation PASS twice |
 | **G5** | Per-app, encrypted, tested backups | encrypts and drills | per-app backup command | n/a | n/a | restore points and drills | T11 per app |
-| **G6** | A new app can be added without touching the others | n/a | stack template | registry origin | n/a | updated procedure | the add-an-app test in `test_add_app_checklist.py` |
+| **G6** | Apps 3 to 5 and beyond can be added without touching the others | n/a | stack template proven with three throwaway apps | registry works for 5 apps | n/a | updated procedure | the add-an-app test in `test_add_app_checklist.py` and the Phase 2 stand-in apps |
 
 ## Is one prompt enough? What can Claude Code do for us?
 
@@ -1343,6 +1560,22 @@ deploy/scripts/healthcheck.sh
 
 Open `docs/adr/ADR-008-application-isolation.md`, and for each of A1 to A7 write "confirmed" or your change. Answer open questions on hosting and data classification in the same file. **Check:** status set to Accepted by you. **Undo:** edit the ADR.
 
+#### Step 2.9 Prove the template with three throwaway apps (recommended)
+
+This proves that apps 3 to 5 can join with no change to anything else. The stand-ins are empty (only the platform gate is installed), named `app3`, `app4`, `app5`, and are deleted afterwards. They are never shown to users and no HRMS, Project Management or Budget software is installed.
+
+```
+for n in app3 app4 app5; do cp deploy/env/isolated/app.env.example deploy/env/isolated/$n.env; chmod 600 deploy/env/isolated/$n.env; done
+# edit each file: NXERP_SITE=$n.<domain>, NXERP_STACK_APPS=nxerp, fresh passwords,
+# NXERP_DB_HOST/NXERP_DB_NETWORK: standard for app3 and app4, restricted for app5
+printf 'app3 app3 standard\napp4 app4 standard\napp5 app5 restricted\n' >> deploy/env/isolated/stacks.list
+for n in app3 app4 app5; do deploy/scripts/stack.sh $n create-site; deploy/scripts/stack.sh $n up; done
+deploy/scripts/edge-gen.sh && deploy/scripts/stack.sh edge up
+scripts/isolation_audit.sh all
+```
+
+**Expected:** six sites answer `pong`; the audit shows every login denied on every other database (the 6 by 6 matrix in Section 2.5). **Check:** `docker ps` shows about 39 long-running containers (see the footprint table in 2.8). **Undo:** `for n in app3 app4 app5; do NXERP_ALLOW_DESTROY=1 deploy/scripts/stack.sh $n down -v; done`, remove the three lines from `deploy/env/isolated/stacks.list`, delete the three env files, run `deploy/scripts/edge-gen.sh` and `deploy/scripts/stack.sh edge up` again.
+
 ### 4. Files changed
 
 | Path | What changes | Why |
@@ -1389,8 +1622,8 @@ None.
 | --- | --- |
 | **Outcome** | Three empty, separate sites (identity, ERPNext, Helpdesk), two database servers, private networks and one edge proxy exist and pass the isolation tests |
 | **Claude Code does** | 3 prompts: database servers and networks; the app stack template and `stack.sh`; edge proxy, isolation tests and docs |
-| **You do** | 8 steps: DNS, firewall, certificates, secret files, start database servers, create sites, start the edge, run tests T1 to T6 |
-| **Exit test** | T1 to T6 pass on the new environments; the old stack still passes `healthcheck.sh` |
+| **You do** | 9 steps: DNS, firewall, certificates, secret files, start database servers, create sites, start the edge, run tests T1 to T6, prove the template with three throwaway apps |
+| **Exit test** | T1 to T6 pass on the new environments **and on three throwaway stand-in apps made from the template**; the old stack still passes `healthcheck.sh` |
 | **Touches live?** | no: the new environments are empty and run beside the old one |
 | **Rollback** | stop the new projects; remove DNS records |
 
@@ -1401,6 +1634,7 @@ None.
 | Each stack has its own site, database, database account, Redis and secrets volume | `deploy/scripts/stack.sh <stack> bench list-apps` per stack; `docker volume ls` shows one `sites` volume per project |
 | `erp` is on the restricted instance; `id` and `hd` share the standard instance with separate accounts | `docker ps` shows two MariaDB containers; Appendix U4 per stack |
 | Tests T1 to T6 pass | `measurements.md` section "Phase 2 tests" with outputs |
+| Three throwaway stand-in apps (`app3` to `app5`) made from the template pass the same tests, then are removed | `isolation_audit.sh all` output for six sites |
 | `https://id.<domain>`, `erp.<domain>`, `hd.<domain>` each answer `ping` | `curl` outputs |
 | The old stack is unchanged and healthy | `deploy/scripts/healthcheck.sh` against it |
 
@@ -1480,8 +1714,9 @@ DELIVERABLES (exact)
    - Unique aliases (Compose adds the service name as an alias on every network, which would collide on shared networks): give backend the alias ${NXERP_STACK}-backend on the default and api networks, and websocket the alias ${NXERP_STACK}-websocket on the default network.
    - create-site: like staging-like, but install only $NXERP_STACK_APPS, pass --mariadb-user-host-login-scope "$NXERP_DB_USER_SCOPE", then set-config host_name from NXERP_PUBLIC_URL and `bench use`. The DB root password is given ONLY to create-site, never to a long-running service.
    - `security_opt: no-new-privileges` on the shared anchor. Publish no port.
-2. deploy/env/isolated/id.env.example, erp.env.example, hd.env.example (NEW): CHANGE_ME placeholders and comments only; sensible defaults for NXERP_STACK, NXERP_DB_HOST (mariadb-standard for id and hd, mariadb-restricted for erp), NXERP_DB_NETWORK, NXERP_DB_USER_SCOPE, NXERP_STACK_APPS (id: nxerp; erp: payments erpnext nxerp; hd: telephony helpdesk nxerp).
-3. deploy/scripts/stack.sh (NEW): usage `stack.sh <id|erp|hd|db|edge> <up|down|ps|logs|create-site|bench ARGS...|health|backup>`. It sets NXERP_COMPOSE_FILE (stack.compose.yaml, db.compose.yaml or edge.compose.yaml), NXERP_COMPOSE_PROJECT (nxerp-<stack>), NXERP_ENV_FILES (deploy/env/isolated/<stack>.env), NXERP_SERVICE=backend and NXERP_EXPECT_APPS (id: "frappe nxerp"; erp: "frappe payments erpnext nxerp"; hd: "frappe telephony helpdesk nxerp"), then calls docker compose or the existing deploy/scripts/*.sh. `down` must refuse `-v` unless NXERP_ALLOW_DESTROY=1. `bench ARGS` runs bench for the stack's site through lib.sh. Support an optional NXERP_PASSTHROUGH variable: names of environment variables to forward into `bench execute` (names only, never values on the command line).
+2. deploy/env/isolated/id.env.example, erp.env.example, hd.env.example (NEW): CHANGE_ME placeholders and comments only; sensible defaults for NXERP_STACK, NXERP_DB_HOST (mariadb-standard for id and hd, mariadb-restricted for erp), NXERP_DB_NETWORK, NXERP_DB_USER_SCOPE, NXERP_STACK_APPS (id: nxerp; erp: payments erpnext nxerp; hd: telephony helpdesk nxerp) and NXERP_EXPECT_APPS.
+   Also deploy/env/isolated/app.env.example (NEW): the GENERIC template for any further app (apps 3 to 5 are planned: HRMS, Project Management, Budget; none is installed or built), and deploy/env/isolated/stacks.list.example (NEW): one line per stack, `<name> <host-prefix> <tier>` with tier standard or restricted, for example `id id standard`, `hd hd standard`, `erp erp restricted`. Adding an app must need only a new env file and one line in stacks.list.
+3. deploy/scripts/stack.sh (NEW): usage `stack.sh <stack-name|db|edge> <up|down|ps|logs|create-site|bench ARGS...|health|backup>`. A stack name is any name listed in deploy/env/isolated/stacks.list that has deploy/env/isolated/<name>.env. It sets NXERP_COMPOSE_FILE (stack.compose.yaml, db.compose.yaml or edge.compose.yaml), NXERP_COMPOSE_PROJECT (nxerp-<stack>), NXERP_ENV_FILES (deploy/env/isolated/<stack>.env), NXERP_SERVICE=backend and NXERP_EXPECT_APPS (read from that env file, NOT hard-coded), then calls docker compose or the existing deploy/scripts/*.sh. `down` must refuse `-v` unless NXERP_ALLOW_DESTROY=1. `bench ARGS` runs bench for the stack's site through lib.sh. Support an optional NXERP_PASSTHROUGH variable: names of environment variables to forward into `bench execute` (names only, never values on the command line). Reject a stack name that is not in stacks.list.
 4. docs/PROGRESS.md entry.
 
 TESTS TO RUN
@@ -1518,17 +1753,19 @@ READ FIRST
 3. deploy/docker/compose/staging-like/nginx.conf.template and compose.yaml (the proxy service), deploy/docker/compose/isolated/ (from 2A and 2B), scripts/isolation_audit.sh (from Phase 1), docs/runbooks/deploy.md, .github/workflows/ci.yml (the step that runs `docker compose config -q` with dummy env)
 
 DELIVERABLES (exact)
-1. deploy/docker/compose/isolated/edge.compose.yaml (NEW), project nxerp-edge: one nginx service publishing only 127.0.0.1:${NXERP_EDGE_PORT:-8080}:8080, joined to the external networks nxerp-id_default, nxerp-erp_default and nxerp-hd_default. `security_opt: no-new-privileges`.
-2. deploy/docker/compose/isolated/edge/nginx.conf.template (NEW): one server block per host (id.${NXERP_DOMAIN}, erp.${NXERP_DOMAIN}, hd.${NXERP_DOMAIN}) proxying to <stack>-backend:8000 and /socket.io to <stack>-websocket:9000, pinning X-Frappe-Site-Name to that stack's site (same headers as staging-like/nginx.conf.template). In EVERY server block return 404 for paths matching ~ ^/api/method/(nxerp\.federation|nxerp\.bridge|helpdesk\.integrations\.erpnext\.events)\. so app-to-app endpoints are never public. HTTP only (TLS is done by the host).
+1. deploy/docker/compose/isolated/edge.compose.yaml (NEW), project nxerp-edge: one nginx service publishing only 127.0.0.1:${NXERP_EDGE_PORT:-8080}:8080, using a generated override file (below) to join the external networks nxerp-<stack>_default of every stack in stacks.list. `security_opt: no-new-privileges`.
+2. The edge for ANY number of apps, with no hand edits: deploy/docker/compose/isolated/edge/nginx.conf.template (NEW; the shared part: security headers and the optional legacy host block), deploy/docker/compose/isolated/edge/server.block.template (NEW; ONE server block for one stack: host ${STACK}.${NXERP_DOMAIN}, proxy to ${STACK}-backend:8000 and /socket.io to ${STACK}-websocket:9000, X-Frappe-Site-Name pinned to that stack's site as in staging-like/nginx.conf.template, and a 404 for paths matching ~ ^/api/method/(nxerp\.federation|nxerp\.bridge|helpdesk\.integrations\.erpnext\.events)\. so app-to-app endpoints are never public; HTTP only, TLS is done by the host), and deploy/scripts/edge-gen.sh (NEW): reads deploy/env/isolated/stacks.list and writes edge/generated/default.conf.template (the shared part plus one rendered server block per stack) and edge.networks.override.yaml (the edge joins every stack's network). Add edge/generated/ and the override file to .gitignore if not already ignored.
 3. deploy/env/isolated/edge.env.example (NEW): NXERP_DOMAIN, NXERP_EDGE_PORT, optional NXERP_LEGACY_HOST, CHANGE_ME style, no secrets.
-4. scripts/isolation_audit.sh: add subcommands `cross-read` (as one stack's database account try SELECT and `DELETE ... WHERE 1=0` on another stack's database; PASS only on error 1142 or 1044), `reach` (from a stack's backend try a TCP connection to the other stacks' database and Redis hosts; PASS only on failure), `hostnames` (curl /api/method/ping for each host through the edge; PASS on pong), and `all`. PASS/FAIL lines; never print secrets.
+4. scripts/isolation_audit.sh: add subcommands `cross-read` (as one stack's database account try SELECT and `DELETE ... WHERE 1=0` on another stack's database; PASS only on error 1142 or 1044), `reach` (from a stack's backend try a TCP connection to the other stacks' database and Redis hosts; PASS only on failure), `hostnames` (curl /api/method/ping for every host in stacks.list through the edge; PASS on pong), and `all`. PASS/FAIL lines; never print secrets.
 5. docs/runbooks/deploy.md: add "Isolated stacks" pointing to deploy/docker/compose/isolated/README.md. deploy/docker/compose/isolated/README.md: add "Edge proxy" and "Starting order" (db, nxerp-api network, stacks, edge).
 6. .github/workflows/ci.yml: add `docker compose config -q` for the new compose files with dummy env, in the same style as the existing step. Change no other job. (State plainly that no workflow has ever run on GitHub.)
 7. docs/PROGRESS.md entry.
 
 TESTS TO RUN
 - `docker compose config -q` for edge.compose.yaml; `nginx -t` on the rendered template if nginx or the nginx image is available (render with envsubst for the three variables); `bash -n` and `shellcheck` on the audit script.
-- If Docker is available on a DEV machine: bring everything up with throwaway passwords and domain `localhost` (names like id.localhost resolve to your own machine), run `scripts/isolation_audit.sh all`, and quote the output. Otherwise mark UNVERIFIED with the commands.
+- If Docker is available on a DEV machine: bring everything up with throwaway passwords and domain `localhost` (names like id.localhost resolve to your own machine), run `scripts/isolation_audit.sh all`, and quote the output.
+- PROVE THE TEMPLATE: still on the DEV machine, create THREE extra throwaway stand-in stacks named app3, app4 and app5 from app.env.example (apps list `nxerp` only, two on the standard server and one on the restricted server), add them to stacks.list, run edge-gen.sh, bring them up, run `scripts/isolation_audit.sh all` against all six sites, and quote the output. Then destroy them (NXERP_ALLOW_DESTROY=1, DEV only) and remove their lines. These stand-ins are never committed, never installed with a business app, and never shown to users.
+- If Docker is not available mark each of these UNVERIFIED with the exact commands.
 
 USER-ACTION-REQUIRED
 Append to docs/architecture-isolation/phase-2-user-actions.md: DNS records, firewall, host nginx and certificates, starting the edge, running the tests on the real host (blueprint Phase 2 steps 2.1 to 2.3, 2.7, 2.8).
@@ -1672,6 +1909,8 @@ Use Section 3.5 of this document (T1 to T6) with the real names, or `scripts/iso
 | `deploy/env/isolated/db.env.example`, `edge.env.example`, `id.env.example`, `erp.env.example`, `hd.env.example` | secret and setting templates (NEW) |
 | `deploy/scripts/stack.sh` | one command per stack, wrapping the existing scripts (NEW) |
 | `docs/architecture-isolation/phase-2-user-actions.md` | the human checklist (NEW) |
+| `deploy/env/isolated/app.env.example`, `deploy/env/isolated/stacks.list.example` | the generic template for any further app and the list of stacks (NEW) |
+| `deploy/docker/compose/isolated/edge/server.block.template`, `deploy/scripts/edge-gen.sh` | generate the edge configuration for any number of apps (NEW) |
 
 ### 6. Endpoints modified
 
@@ -1794,7 +2033,7 @@ DELIVERABLES (exact)
 4. routing.py safe_target: keep refusing every scheme, host, `//`, backslash and control character, EXCEPT an absolute https URL (http only when conf developer_mode) whose origin is EXACTLY in allowed_origins().
 5. launcher.py, www/nxerp/go.py, www/nxerp/apps.py: on an identity site, tiles and router targets use the app's origin plus its route.
 6. www/login.py and www/login.html: when nxerp_site_role == "app" show a single "Sign in with NXERP" button (the Social Login Key redirect). Identity and unset sites unchanged. Never set disable_user_pass_login from code.
-7. Tests: extend test_registry.py and test_routing.py (keep ALL existing hostile payloads, add cross-origin cases: userinfo `https://evil.test@id.example.test`, `https://id.example.test.evil.test`, port tricks, mixed case, trailing dot, a unicode look-alike, `javascript:`); extend test_unified_experience.py for the identity-site tiles. Update apps/nxerp_platform/nxerp/tests/test_scaffold.py only if a hook changed (none should in this prompt).
+7. Tests: extend test_registry.py and test_routing.py (keep ALL existing hostile payloads, add cross-origin cases: userinfo `https://evil.test@id.example.test`, `https://id.example.test.evil.test`, port tricks, mixed case, trailing dot, a unicode look-alike, `javascript:`); extend test_unified_experience.py for the identity-site tiles. Also register THREE test-only dummy AppEntry values (never installed, never shown in production; follow how the existing test-only app is added in apps/nxerp_platform/nxerp/www/nxerp/test_app.py and apps/nxerp_platform/nxerp/tests/test_add_app_checklist.py) and prove that the gate, the launcher tiles and the allowed origins behave correctly with FIVE apps. Update apps/nxerp_platform/nxerp/tests/test_scaffold.py only if a hook changed (none should in this prompt).
 8. docs/architecture/routes.md: document the cross-origin rule. docs/PROGRESS.md entry.
 
 TESTS TO RUN (dev site only)
@@ -2830,6 +3069,22 @@ Each is **JUDGMENT** until its phase is verified; items marked (UNVERIFIED) have
 ## 4.7 What you still will not have
 
 Protection against someone taking over the **server itself**, against a **misused valid login**, against a compromise of the **identity site**, and against stolen backups if the key is stored next to them. These are listed with their reducers in Section 2.9. When a trigger in Section 2.10 is met, an app moves to its own machine.
+
+## 4.8 Growing from two apps to five and beyond
+
+After the five phases you run two apps (Helpdesk, ERPNext) and the identity site. Adding HRMS, Project Management and Budget Management later is the same short routine each time (Section 2.8, Flow 6), and it touches no existing app.
+
+| What you will see as each app is added | Value |
+| --- | --- |
+| New things per app | 1 site, 1 database, 1 database login, 1 Redis cache, 1 Redis queue, 1 worker, 1 scheduler, 1 websocket, 1 files volume, 1 backup job |
+| Containers per app | 6 (the whole system is about 39 containers at five apps) |
+| Which database server | standard, or restricted for finance and HR data (Section 2.10) |
+| What you edit | one env file, one line in `deploy/env/isolated/stacks.list`, one entry in `apps/nxerp_platform/nxerp/registry.py` |
+| What you never edit | any existing app, any existing database, the edge configuration (it is generated) |
+| What you re-run | the isolation tests T1 to T6 (a new row and column in the access matrix) |
+| New cross-app access | only through a new, written, versioned, read-only contract (the contract matrix in 2.8) |
+
+Planned apps are placeholders until each is installed. This document never treats them as built.
 
 ---
 
