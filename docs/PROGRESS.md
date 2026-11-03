@@ -11,6 +11,12 @@ Resume point for the next session. Update this file in every PR that changes pha
 | 3: Unified login, launcher, routing | **Complete locally and browser-verified (55/55); not pushed, no PR** |
 | 4: Helpdesk parity, CI/CD, release readiness, acceptance | **Built locally; nothing ran on GitHub; see `docs/acceptance/acceptance-report.md`** (9 BLOCKED-NEEDS-OWNER, most others PARTIAL) |
 
+## Application data isolation: discovery and design (2026-11-03)
+
+Branch `docs/architecture-isolation` (off `develop` at `84905cec5`). Documentation only; no code, no push, no PR. Deliverables in `docs/architecture-isolation/` (01 to 09, `evidence-log.md`, `open-questions.md`).
+Proposed (not decided): one stack and one Frappe site per app, a dedicated identity site, default-deny networks, two DB tiers. Start point that needs no decision: harden the current site (08, stage S1).
+**Not verified:** Docker was not running, so no dev site existed; every database-level check, every migration step and every test in 04 is UNVERIFIED. The exact commands are in `evidence-log.md` section C. Owner answers needed: `open-questions.md` Q1 to Q10 (assumptions were taken so work could continue).
+
 ## Retire the bare `/desk` gateway (2026-11-02)
 
 Branch `feature/retire-bare-desk-gateway`. `/nxerp/apps` is the only gateway; ERPNext's tile now targets `/desk/home` and an exact
