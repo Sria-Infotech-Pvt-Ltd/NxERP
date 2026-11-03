@@ -10,12 +10,13 @@ Pins in force: Frappe v16.53.0, ERPNext v16.52.1, MariaDB 11.8, Redis 8.6 (`depl
 
 | Item | Content |
 | --- | --- |
-| Problem | **FACT**: all apps share one Frappe site, one database and one database account; roles stop users, not code. |
-| Decision | **JUDGMENT**: one stack (own containers, Redis, secrets, network) and one Frappe site per app, plus an identity site that holds login and grants and no business data. ERPNext sits on its own database instance. |
-| Why | **EVIDENCE**: Frappe gives each site its own DB user with grants on that database only. **EVIDENCE**: sites on one bench still share Redis, workers, scheduler and credential files, so a stack per app is needed, not just a site. |
-| What stays | Frappe `/login`, the launcher, the router and the `nxerp` role gate keep working unchanged on each site. |
-| What changes | Helpdesk stops writing into ERPNext and reads customer context over a versioned read-only API. Grants are provisioned from the identity site to the app sites. |
-| How to deliver | Five phases (Part 3), each with a self-contained Claude Code prompt and a numbered checklist for the things only you can do. |
+| Problem | **FACT**: all apps share **one database and one database login** (the "Shared Database" or "Integration Database" pattern). RBAC works and stays, but it cannot limit what code can read. |
+| **Selected architecture** | **Database per Application** (the "Database per Service" pattern), with **federated identity (single sign-on)** and **API-and-event integration**. Isolation style: the **bridge model**. |
+| **Database: shared or not?** | **UNSHARED.** Each app has its own database and its own database login. ERPNext's database also sits on its own server. Only the login service is shared, not a database. |
+| Proof it is real | Used and documented by AWS, Microsoft (Azure and Power Platform), Shopify, Martin Fowler, microservices.io, and by Frappe itself (a database per site). See Section 3. |
+| What stays | RBAC, Frappe `/login`, the launcher, the router and the `nxerp` gate keep working, now on each app's own site. |
+| What changes | Three databases instead of one. Helpdesk stops writing into ERPNext and reads customer details over a versioned read-only API. Access grants are copied from the identity site to the apps. |
+| How to deliver | Five phases (Part 3), each split into short Claude Code prompts plus a numbered checklist for the things only you can do. Part 4 describes the finished system. |
 
 ### Assumptions you can override
 
@@ -35,9 +36,14 @@ Pins in force: Frappe v16.53.0, ERPNext v16.52.1, MariaDB 11.8, Redis 8.6 (`depl
 
 ## 1.1 The problem, stated with what the code shows
 
-NXERP puts several applications behind one login. After login, `/nxerp/go` and `/nxerp/apps` use role grants to decide which app a user may open. That part works and is out of scope.
-The problem is behind it. The apps run in the **same Frappe process on the same site**, so they use **one database connection and one database account**. The access layer checks who the user is. It cannot restrict what the code can read, because every check (`has_permission`, `permission_query_conditions`, the launcher) is Python running inside the same process as the connection.
-Consequence (**JUDGMENT**, resting on the FACTs in 1.2): an injection bug, a vulnerable dependency, or a badly written report or API in the internet-facing Helpdesk gives an attacker the one database account of the site. That account can read every app's tables, including ERPNext's accounting, employee and operational records. Hiding an icon, or the `nxerp` gate, does not change that, because a flaw that executes SQL or Python bypasses Frappe's permission checks.
+NXERP puts several applications behind one login. After login, `/nxerp/go` and `/nxerp/apps` use role grants to decide which app a user may open.
+**That part works, and it is not the problem.** RBAC (role-based access control) is already implemented and clear. It stays.
+
+**The problem is the shared database.** The apps run in the same Frappe process on the same site, so they use **one database and one database login**. RBAC checks who the user is. It cannot restrict what the code can read, because every RBAC check (`has_permission`, `permission_query_conditions`, the launcher) is Python running inside the same process as that one database connection.
+
+Consequence (**JUDGMENT**, resting on the FACTs in 1.2): an injection bug, a vulnerable dependency, or a badly written report or API in the internet-facing Helpdesk gives an attacker the one database login of the site. That login can read every app's tables, including ERPNext's accounting, employee and operational records. Hiding an icon, or the `nxerp` gate, does not change that, because a flaw that runs SQL or Python bypasses Frappe's permission checks.
+
+This setup has an established name: the **Shared Database** or **Integration Database** pattern, which architects advise avoiding (Section 3, sources S3 and S9). The fix, in Part 2, is the **Database per Application** pattern.
 
 Be precise about what is **not** wrong today (**FACT**): none of Helpdesk's raw SQL touches ERPNext tables. Helpdesk has 8 `frappe.db.sql` calls outside patches and tests, all on `tabHD Ticket` or `tabCommunication` or install-time indexes (for example `apps/helpdesk/helpdesk/helpdesk/doctype/hd_ticket/hd_ticket.py:1484`, `apps/helpdesk/helpdesk/helpdesk/report/ticket_summary/ticket_summary.py:343`). The risk is the **capability** of the shared account, not a known misuse.
 
@@ -58,15 +64,33 @@ Be precise about what is **not** wrong today (**FACT**): none of Helpdesk's raw 
 | Production site count | not described in the repo | **UNRESOLVED** | owner command in the appendix (U1) |
 
 ```mermaid
-flowchart TD
-  browser([Browser / customer / agent]) --> proxy[nginx proxy: pins one site]
-  proxy --> backend[backend process: ERPNext + payments + Helpdesk + telephony + nxerp]
-  backend --> acct[(ONE database account)]
-  acct --> db[(ONE database: every app's tables)]
-  backend --> redis[(shared redis cache + queue)]
-  worker[ONE worker + scheduler] --> acct
-  worker --> redis
-  gate[nxerp gate and launcher: roles only, in-process] -. checks users, not code .-> backend
+flowchart TB
+  subgraph APPS["One Frappe site"]
+    direction LR
+    A1["ERPNext code"]
+    A2["Helpdesk code"]
+    A3["telephony, payments, nxerp code"]
+  end
+  ACC["ONE database login"]
+  subgraph DB["ONE database"]
+    direction LR
+    subgraph E["ERPNext tables"]
+      T1[("Customer")]
+      T2[("Sales Invoice")]
+      T3[("GL Entry, Employee")]
+    end
+    subgraph H["Helpdesk tables"]
+      T4[("HD Ticket")]
+      T5[("HD Customer")]
+    end
+    subgraph C["Core tables used by all"]
+      T6[("User, Has Role")]
+      T7[("Contact, Communication, File")]
+    end
+  end
+  APPS --> ACC
+  ACC ==>|"can read and write ALL tables"| DB
+  T5 -. "Helpdesk reads and writes ERPNext's Customer" .- T1
 ```
 
 ## 1.3 Concrete cross-app access today
@@ -106,242 +130,584 @@ Row app depends on column app. `FW` = Frappe core tables every site has (User, C
 
 # PART 2. The analysis
 
-## Section 1. Solution: what we will do and why
+## Section 1. Solution: remove the shared database
 
-### 1.1 The idea in plain words
+### 1.1 What already works, and what the real problem is
 
-Today, all the apps live in **one big room with one shared key**. The front door checks who you are (login and roles). But once an app's code is running inside, it holds the key to **every cabinet in the room**: ERPNext's accounts, Helpdesk's tickets, everything.
+You already have RBAC (role-based access control) and it is clear and working. It stays. The problem is a different layer, and it is the **shared database**.
 
-The fix is the same as in a real office: give **each app its own locked room and its own key**, keep **one front desk** that checks who you are and which rooms you may enter, and let the rooms talk to each other only through a **service window** (a small, controlled, read-only channel) instead of walking into each other's cabinets.
-
-| In the office | In NXERP | Frappe feature that does it |
-| --- | --- | --- |
-| A locked room per department | each app gets its own **site**: its own database and its own database login | `bench new-site` (one database account per site, **EVIDENCE** in Section 3) |
-| Rooms with their own walls, not just their own doors | each app runs in its **own set of containers** with its own cache (Redis) and its own passwords | separate Docker Compose projects and networks |
-| One front desk | an **identity site** that holds the one login and the list of who may open which app | Frappe `/login` plus the `nxerp` access layer you already have |
-| Visitors show a badge instead of signing in again | **single sign-on**: the app site asks the identity site "who is this?" | Frappe OAuth provider and Social Login Key |
-| A service window between rooms | **versioned read-only API** and **signed events** | Frappe REST token and Webhook |
-| Safe for the finance room | ERPNext's database runs on its **own database server** | a second MariaDB container |
-
-### 1.2 The steps, and which gap each step closes
-
-| Step | What we do (plain words) | Gap from Part 1 it closes | Phase |
+| Layer | Question it answers | Status | What we do |
 | --- | --- | --- | --- |
-| 1 | Measure the real system on a copy, and fix the cheap risks now: encrypt backups, test a restore | We have unverified facts; backups are unencrypted | 1 |
-| 2 | Build three empty, separate environments: identity, ERPNext, Helpdesk, each with its own database, cache and passwords, joined only by narrow channels | One shared database login reaches every table | 2 |
-| 3 | Make the one login work across the three environments, and send "this person may open Helpdesk" from the identity site to the Helpdesk site | One login promise, no shared database | 3 |
-| 4 | Replace Helpdesk's direct reach into ERPNext's customer records with a read-only service window and signed change events | Helpdesk writes into and hooks into ERPNext today | 4 |
-| 5 | Move the live data across in a short freeze window, with a rehearsed way back, then retire the old shared setup | Live clients: we must keep all existing data | 5 |
+| Authentication (login) | Who are you? | Works (Frappe `/login`) | Keep |
+| **Authorization, RBAC** | What may this user open or change? | Works (roles, DocType permissions, the `nxerp` gate, `apps/nxerp_platform/nxerp/enforcement.py`) | **Keep, unchanged** |
+| Application visibility | Which apps do you see? | Works (launcher, router) | Keep |
+| **Data storage** | **Where does each app's data live, and who can reach it?** | **PROBLEM: one shared database, one shared database login** | **Fix: this is the whole point of this plan** |
 
-### 1.3 What stays the same, what changes
+Why RBAC cannot fix the data layer: RBAC is a check written in application code. It answers "may this user do this?". It cannot answer "which tables can this code reach?". Because every app runs with the same database login, any flaw in any app (an injection bug, a vulnerable library, a badly written report) bypasses RBAC and sees every table. The database itself has no wall.
+
+This problem has an established name. It is the **Shared Database** pattern, also called the **Integration Database**, and it is documented as something to avoid. Martin Fowler: "integration databases should be avoided" because "the database becomes a point of coupling between the applications that access it." (**EVIDENCE**, Section 3, source S3.) microservices.io lists its costs: schema changes must be coordinated across teams, and "all services access the same database [so] they can potentially interfere with one another" (**EVIDENCE**, S9).
+
+### 1.2 The solution in one sentence
+
+**Give every application its own database and its own database login (the "Database per Application" pattern), keep RBAC and the one login on top, and let applications exchange data only through APIs and events, never through the database.**
+
+### 1.3 How the solution fixes the shared database, in the database itself
+
+| Shared-database problem today (**FACT**, Part 1) | What changes in the database layer |
+| --- | --- |
+| One database holds every app's tables side by side | **Three databases**: identity, Helpdesk, ERPNext. An app's tables exist only in its own database. |
+| One database login can read and write all of them | **One login per database**, allowed on that database only. Helpdesk's login cannot even see ERPNext's database. |
+| Helpdesk code reads and writes ERPNext's `Customer` table directly (`apps/helpdesk/helpdesk/hooks.py:82-88`) | **No cross-database access at all.** Helpdesk keeps a small copy of customer names in its own database and asks ERPNext's API for details. |
+| One shared user table | **One master user table (identity database)**, copied without passwords to each app's own database |
+| One backup and one restore for everything | **One backup and restore per database** |
+| A schema change in one app can break another | Each app migrates **only its own database**; the API between apps is versioned |
+| Finance data and an internet-facing app on one database server | ERPNext's database on **its own server** |
+
+### 1.4 The steps, and which phase does each
+
+| Step | What we do (plain words) | Phase |
+| --- | --- | --- |
+| 1 | Measure the real shared database on a copy; fix cheap risks (encrypted backups, restore test) | 1 |
+| 2 | Create three empty, separate environments with their own databases and logins | 2 |
+| 3 | Make the one login work across them, and copy "who may open which app" to each | 3 |
+| 4 | Replace Helpdesk's direct reach into ERPNext with a read-only API and signed events | 4 |
+| 5 | Move the live data into the separate databases in a short freeze window, with a rehearsed way back | 5 |
+
+### 1.5 What stays the same, what changes
 
 | Stays the same | Changes |
 | --- | --- |
-| Users type their password once, at Frappe's `/login` page | That page now lives on the **identity site** only |
-| The launcher and role-based app access | The launcher links to each app's own address |
-| ERPNext screens, Helpdesk screens, customer portal | Each app has its own web address |
+| Users type their password once, at Frappe's `/login` | That page lives on the identity site only |
+| RBAC: roles, permissions, the `nxerp` gate, the launcher | The same code runs on each app's own site |
+| ERPNext and Helpdesk screens and data | Each app has its own web address and its own database |
 | Roles such as Agent or Sales User, assigned inside each app | Access to an app is granted on the identity site and copied to the app |
 | Everything you can do in ERPNext and Helpdesk today | Helpdesk can **read** ERPNext customer details but no longer **writes** to ERPNext |
 
 ## Section 2. Chosen architecture
 
-### 2.1 The decision, in the standard decision-record format
+### 2.1 The selected architecture, by name
+
+| | |
+| --- | --- |
+| **Selected architecture** | **Database per Application** (the "Database per Service" pattern applied to NXERP's applications), also called **siloed data** or shared-nothing data ownership |
+| **Is the database shared?** | **No. UNSHARED.** Each application has its own database and its own database login. No shared tables, no shared schema, no shared database account, no cross-database query. |
+| **Is the database server shared?** | Partly, and that is allowed. The identity and Helpdesk databases are two separate databases on one "standard" MariaDB server. ERPNext's database is on its own "restricted" server. Microsoft's guidance: "Services can safely share the same physical database server. Problems occur when services share the same schema, or they read and write to the same set of database tables." (**EVIDENCE**, S2) |
+| **Who is the one shared thing?** | The **login**, not a database: **Federated Identity / Single Sign-On** (OAuth 2.0 authorization-code flow, as in OpenID Connect). The identity site's database holds only users and access grants. |
+| **How apps exchange data** | **API with published versioned contracts** (reads) and **event-carried state transfer** (signed webhooks that keep a small local copy). Never database access. |
+| **Overall isolation style** | The **Bridge model** (AWS SaaS Lens): the data tier is siloed per application; identity and operations are shared. |
+| **Authorization** | **RBAC**, unchanged, now running inside each application. |
+
+The four levels of database sharing, and where each part of NXERP sits:
+
+| Level | Description | Used by |
+| --- | --- | --- |
+| 0 | Shared tables, one database, one login (the Integration Database) | **Today, all apps** (we leave this) |
+| 1 | Separate databases and separate logins on one server | **Chosen** for the identity and Helpdesk databases |
+| 2 | Separate database servers | **Chosen** for the ERPNext database |
+| 3 | Separate machines | Future option when a trigger in 2.10 is met |
+
+### 2.2 The named concepts we use, and where each appears
+
+| # | Concept | One-line meaning | Where it is in our design | Source |
+| --- | --- | --- | --- | --- |
+| 1 | **Database per Service (Database per Application)** | each application stores its data in a private database that only it can reach | three databases, three logins | S1, S2, S11 |
+| 2 | **Shared Database / Integration Database** (the thing we leave) | many applications use one database | today's setup | S3, S9 |
+| 3 | **Silo, pool and bridge models** | silo = dedicated resources, pool = shared, bridge = mix per component | data siloed; identity and operations pooled | S12 |
+| 4 | **Federated identity and Single Sign-On** (OAuth 2.0, OpenID Connect) | one login service vouches for the user to other applications | identity site and Social Login Keys | S8 |
+| 5 | **RBAC** | access decided by roles | unchanged `nxerp` gate and Frappe permissions | existing code |
+| 6 | **Least privilege** | each account may do only what it needs | one database login per database, no root in app containers | S18 |
+| 7 | **API contract, API Composition** | other apps ask the owner's API instead of its tables | `nxerp.bridge.v1` | S10, S1 |
+| 8 | **Event-carried state transfer** | the owner announces changes; receivers keep their own copy | signed webhook that updates a small customer mirror in Helpdesk | S7 |
+| 9 | **Single source of truth (system of record)** | exactly one owner for each kind of data | identity owns users, ERPNext owns customers, Helpdesk owns tickets | S2 |
+| 10 | **Network segmentation (defence in depth)** | an app can only talk to the networks it needs | private database networks, one app-to-app network | S17 |
+| 11 | **Data classification tiers** | group data with similar security needs | standard and restricted database servers | S13 |
+| 12 | **Outbox and reconciliation** | record a message with the data change, deliver it reliably, and compare both sides regularly | access grants from identity to apps (a standard messaging pattern; **JUDGMENT**, not researched here) | none |
+
+### 2.3 The decision, in the standard decision-record format
 
 | Part | Content |
 | --- | --- |
-| **Context** | **FACT**: six apps share one site, one database and one database login (Part 1). A flaw in any app, for example the internet-facing Helpdesk portal, runs with a login that reaches every table. |
-| **Decision** | **JUDGMENT**: run each app as its own **site in its own set of containers (a "stack")**, add an **identity site** for login and access grants, give ERPNext a **separate database server**, and let apps exchange data only through **versioned APIs and signed events**. |
-| **Consequences** | A flaw in Helpdesk exposes only Helpdesk's database. More things to run (three sites, two database servers). Helpdesk can no longer write into ERPNext. Backups and restores become per app. |
-| **Pattern names** | This is the well-known "database per service" pattern (microservices.io) applied at Frappe's natural boundary, the site, with a "bridge" mix of shared and dedicated parts (AWS SaaS Lens). See Section 3 for the sources I opened. |
+| **Context** | **FACT**: six apps share one site, one database and one database login (Part 1). RBAC works, but it cannot limit what code can read. A flaw in the internet-facing Helpdesk reaches every table. |
+| **Decision** | **JUDGMENT**: adopt **Database per Application**. Add a federated identity site. Put ERPNext's database on a separate server. Exchange data only by versioned APIs and signed events. |
+| **Consequences** | A flaw in Helpdesk exposes only Helpdesk's database. There are more things to run (three sites, two database servers). Helpdesk can no longer write into ERPNext. Backups, restores and schema changes become per application. |
+| **Alternatives considered** | Section 2.11. |
 
-### 2.2 The picture: today and after
+### 2.4 The system, from the outside and from the inside
+
+**Level 1: the system and the people who use it**
 
 ```mermaid
 flowchart LR
-  subgraph TODAY["TODAY: one room, one key"]
-    A1["ERPNext"] --- DB1[("ONE database, ONE login for all apps")]
-    A2["Helpdesk"] --- DB1
-    A3["telephony, payments, nxerp"] --- DB1
+  agent(["Support agent"])
+  cust(["Customer"])
+  erpu(["ERP user"])
+  adm(["Administrator"])
+  subgraph NX["NXERP"]
+    ID["Identity site: one login, who may open which app"]
+    HD["Helpdesk site"]
+    ERP["ERPNext site"]
   end
-  subgraph AFTER["AFTER: a locked room per app"]
-    ID["Identity site: login + who may open which app"]
-    E["ERPNext site"] --- DE[("ERPNext database (own server)")]
-    H["Helpdesk site"] --- DH[("Helpdesk database")]
-    ID --- DI[("Identity database")]
-    H -. "read-only service window" .-> E
-    ID -. "access grants" .-> E
-    ID -. "access grants" .-> H
-  end
+  agent --> ID
+  cust --> ID
+  erpu --> ID
+  adm --> ID
+  ID -->|"signed-in user, no second password"| HD
+  ID -->|"signed-in user, no second password"| ERP
+  HD -->|"read-only customer details"| ERP
 ```
 
-How to read the right side: each box is a separate website (a Frappe "site") with its own database and its own passwords. Solid lines are "this app owns this database". Dashed lines are the only allowed conversations between apps.
-
-### 2.3 The parts, one by one
-
-| Part | What it is, in plain words | What it holds | Who or what can reach it | Technology |
-| --- | --- | --- | --- | --- |
-| **Identity site** `id.<domain>` (NEW) | The front desk. Where you type your password, and where "may this person open Helpdesk?" is decided. | users, passwords, 2FA, app access grants, customer logins (assumption A4) | browsers (login page), app sites (to ask "who is this?") | Frappe site with only the `nxerp` app |
-| **ERPNext site** `erp.<domain>` (NEW) | The accounting and operations app | accounting, HR, operations, customer master | browsers; Helpdesk through the read-only window | Frappe site: frappe, payments, erpnext, `nxerp` |
-| **Helpdesk site** `hd.<domain>` (NEW) | The ticketing app and customer portal | tickets, agents, SLAs, knowledge base, a mirror of customer names | browsers and the internet (customers) | Frappe site: frappe, telephony, helpdesk, `nxerp` |
-| **Standard database server** (NEW) | MariaDB holding the identity and Helpdesk databases, each behind its own login | two databases | only its own site's containers | MariaDB 11.8 container on a private network |
-| **Restricted database server** (NEW) | A second MariaDB holding only ERPNext's database | one database | only the ERPNext site's containers | MariaDB 11.8 container on a private network |
-| **Edge proxy** (NEW) | The one door from the internet: sends each web address to the right app | nothing | the internet | nginx, the only published port |
-| **Service window** (NEW) | Two small, controlled channels between apps: grants from identity to apps, and customer details from ERPNext to Helpdesk | nothing stored | only the other apps' backends, with a token | `nxerp-api` Docker network, Frappe REST token, signed Webhook |
-
-Each app site, with its own containers, cache and passwords, is what this document calls a **stack**.
-
-### 2.4 The technical boundary diagram (for engineers)
+**Level 2: the parts inside, with their databases**
 
 ```mermaid
 flowchart TB
-  user(["Browser"]) --> edge["Edge proxy: routes by web address, only open port"]
-  edge --> idb
-  edge --> erpb
-  edge --> hdb
+  user(["Browser"]) --> edge["Edge proxy: routes by web address, the only open port"]
+  edge --> idapp
+  edge --> hdapp
+  edge --> erpapp
   subgraph IDS["Identity stack"]
-    idb["identity site: backend, worker, scheduler"]
-    idr[("cache and queue")]
-  end
-  subgraph ERPS["ERPNext stack (restricted)"]
-    erpb["ERPNext site: backend, worker, scheduler"]
-    erpr[("cache and queue")]
+    idapp["Identity site: web app, workers, own cache, files and passwords"]
   end
   subgraph HDS["Helpdesk stack"]
-    hdb["Helpdesk site: backend, worker, scheduler"]
-    hdr[("cache and queue")]
+    hdapp["Helpdesk site: web app, workers, own cache, files and passwords"]
   end
-  subgraph STD["Standard database server (private network)"]
-    dbid[("identity database, own login")]
-    dbhd[("Helpdesk database, own login")]
+  subgraph ERPS["ERPNext stack"]
+    erpapp["ERPNext site: web app, workers, own cache, files and passwords"]
   end
-  subgraph RES["Restricted database server (private network)"]
-    dberp[("ERPNext database, own login")]
+  subgraph STD["Standard database server"]
+    dbid[("Identity database")]
+    dbhd[("Helpdesk database")]
   end
-  idb --- dbid
-  hdb --- dbhd
-  erpb --- dberp
-  idb -. "grants (scoped token)" .-> erpb
-  idb -. "grants (scoped token)" .-> hdb
-  hdb -. "customer details (read-only token)" .-> erpb
-  erpb -. "customer changes (signed webhook)" .-> hdb
+  subgraph RES["Restricted database server"]
+    dberp[("ERPNext database")]
+  end
+  idapp ==>|"login: account_id"| dbid
+  hdapp ==>|"login: account_hd"| dbhd
+  erpapp ==>|"login: account_erp"| dberp
 ```
 
-The five rules that make this a boundary, each testable (Section 3.3):
+Plain reading: each app site talks to exactly one database, with exactly one login (bold arrows). Both database servers sit on private networks with no route to the internet or to other stacks. Each stack also has its own cache, files and passwords. The only app-to-app channels (grants, customer details, customer changes) are in the level 1 picture above and in the flows in 2.7.
+
+### 2.5 The database layer in detail
+
+**Which login may use which database.** The **database access control matrix** (this is the shared-database fix, shown as a table):
+
+| Database login | Identity database | Helpdesk database | ERPNext database |
+| --- | --- | --- | --- |
+| `account_id` (identity site) | **ALL (own)** | denied | denied |
+| `account_hd` (Helpdesk site) | denied | **ALL (own)** | denied |
+| `account_erp` (ERPNext site) | denied | denied | **ALL (own)** |
+| database root (admin) | held only by a one-time "create site" run and by the infrastructure owner; **not in any running app container** | same | same |
+
+("ALL (own)" means all privileges on that one database and no global privilege. Frappe creates exactly this when it creates a site: **EVIDENCE**, source S14. Real account names are generated; `account_*` is a label.)
+
+**Rules that keep the matrix true**
 
 | Rule | How it is enforced |
 | --- | --- |
-| An app reaches only its own database | the database servers sit on private Docker networks that only their own app's containers join; each database login is allowed from that network only |
-| No long-running container holds the database admin (root) password | root exists only in a one-time "create site" run (today the dev `bench` container keeps it: `deploy/docker/compose/dev/compose.yaml:39`) |
-| Apps talk only through two named channels | a separate `nxerp-api` network carries only app-to-app web requests; no database, cache or worker port is reachable across apps |
-| Browsers reach only the edge proxy | only the proxy publishes a port (already true today: `deploy/docker/compose/staging-like/compose.yaml:132`) |
-| Passwords are per app | each app has its own secrets volume and config; no volume is shared |
+| A login works only on its own database | Frappe's `GRANT ... ON <db>.*` (database level, no `*.*`) plus the login is allowed only from that stack's network range (`--mariadb-user-host-login-scope`) |
+| The database servers are not reachable from other stacks | each server sits on a private Docker network (`internal: true`) that only its own stacks join |
+| No running app container holds the database admin password | admin credentials exist only in a one-time run (today the dev `bench` container keeps them: `deploy/docker/compose/dev/compose.yaml:39`) |
+| Apps never reach each other's database, cache or workers | only an app-to-app network carrying web requests to the backends joins them |
 
-### 2.5 How login works, step by step
+### 2.6 The databases, table by table
 
-```mermaid
-sequenceDiagram
-  participant U as User browser
-  participant H as Helpdesk site
-  participant I as Identity site
-  U->>H: 1 open the Helpdesk address
-  H-->>U: 2 not signed in: send to the identity site
-  U->>I: 3 login page: password (and 2FA if set)
-  I-->>U: 4 signed in at the identity site, back to Helpdesk with a one-time code
-  U->>H: 5 here is the code
-  H->>I: 6 who is this? (server to server)
-  I-->>H: 7 name and email
-  H->>H: 8 is this user enabled here, with Helpdesk access? if not, stop
-  H-->>U: 9 signed in to Helpdesk
-```
+Each diagram shows the tables a database owns, with their key columns. These are **simplified** (key columns only). Helpdesk names were read from the DocType files in `apps/helpdesk/helpdesk/helpdesk/doctype/`; ERPNext names are standard ERPNext names to confirm against v16.52.1 (**UNRESOLVED**, appendix U3 and U5).
 
-In plain words: you type your password **once**, at the identity site. When you open ERPNext or Helpdesk, they send you to the identity site, which sends you back with proof of who you are. The app then checks its own list: "is this person enabled here?" That list is kept in sync by the identity site (the "grants" arrow in the diagram above). If you are not on the list, you get the friendly "no access" page you already have. **Step 8 is the same role check as today**, run by the same `nxerp` code, now on each app's own site.
-
-### 2.6 How Helpdesk gets ERPNext customer details
+**Identity database** (owned by the identity site)
 
 ```mermaid
-sequenceDiagram
-  participant A as Agent browser
-  participant H as Helpdesk site
-  participant C as Helpdesk cache
-  participant E as ERPNext site
-  A->>H: 1 open a ticket
-  H->>H: 2 access check, then read the local customer record
-  H->>C: 3 customer details already cached?
-  C-->>H: 4 no
-  H->>E: 5 read-only request for this customer (token)
-  E->>E: 6 check token, rate limit, write an audit line
-  E-->>H: 7 small answer: name, type, group, open invoice count
-  H->>C: 8 keep for 5 minutes
-  H-->>A: 9 ticket plus customer details
+erDiagram
+  "User" {
+    string name PK "email address"
+    string full_name
+    int enabled
+    string user_type "System User or Website User"
+  }
+  "Has Role" {
+    string parent FK "User"
+    string role FK "Role"
+  }
+  "Role" {
+    string name PK "includes NXERP Access: Helpdesk"
+    int desk_access
+  }
+  "__Auth" {
+    string name "user email"
+    string fieldname "password, 2FA secret"
+    string password "hash, never copied out"
+  }
+  "NXERP Peer" {
+    string app_key PK "erpnext or helpdesk"
+    string origin
+    string internal_url
+    string api_key
+    string api_secret "encrypted"
+  }
+  "NXERP Provisioning Outbox" {
+    string idempotency_key PK
+    string user FK
+    string app_key FK
+    string action "Enable or Disable"
+    string status "Pending, Sent, Failed"
+  }
+  "OAuth Client" {
+    string name PK
+    string app_name
+    string redirect_uris
+  }
+  "User" ||--o{ "Has Role" : "has"
+  "Role" ||--o{ "Has Role" : "granted as"
+  "User" ||--o| "__Auth" : "secret"
+  "User" ||--o{ "NXERP Provisioning Outbox" : "changes queued"
+  "NXERP Peer" ||--o{ "NXERP Provisioning Outbox" : "delivered to"
 ```
 
-If ERPNext is down, step 5 fails and Helpdesk shows the customer name it already has, with a note that details are unavailable. **No ticket is lost.** Customer changes in ERPNext reach Helpdesk as signed messages (a webhook); if one is lost, a nightly job catches up.
+**Helpdesk database** (owned by the Helpdesk site)
 
-### 2.7 Data and passwords: today versus after
+```mermaid
+erDiagram
+  "HD Ticket" {
+    string name PK
+    string subject
+    string status FK
+    string priority FK
+    string raised_by
+    string contact FK "Contact"
+    string customer FK "HD Customer"
+    string agent_group FK "HD Team"
+  }
+  "HD Customer" {
+    string name PK "customer_name"
+    string customer_type
+    string erpnext_customer "opaque ID of the ERPNext Customer, no foreign key"
+    string primary_contact FK "Contact"
+  }
+  "Contact" {
+    string name PK
+    string email_id
+  }
+  "Communication" {
+    string name PK
+    string reference_doctype "HD Ticket"
+    string reference_name "ticket id"
+    string content
+  }
+  "File" {
+    string name PK
+    string attached_to_doctype
+    string attached_to_name
+  }
+  "HD Agent" {
+    string name PK
+    string user FK "User"
+  }
+  "HD Team" {
+    string name PK "team_name"
+  }
+  "User" {
+    string name PK "email, copy without password"
+    int enabled
+  }
+  "Has Role" {
+    string parent FK "User"
+    string role "NXERP Access: Helpdesk, Agent ..."
+  }
+  "HD Ticket" }o--o| "HD Customer" : "customer"
+  "HD Ticket" }o--o| "Contact" : "contact"
+  "HD Ticket" }o--o| "HD Team" : "agent_group"
+  "HD Customer" }o--o| "Contact" : "primary_contact"
+  "Communication" }o--|| "HD Ticket" : "messages on"
+  "File" }o--|| "HD Ticket" : "attached to"
+  "HD Agent" ||--|| "User" : "is"
+  "User" ||--o{ "Has Role" : "has"
+```
 
-| Item | Today (**FACT**) | After |
-| --- | --- | --- |
-| Database | one for all apps | one per app |
-| Database login | one login reaches every table | one login per app, allowed on that app's database only (**EVIDENCE**: Frappe grants `ALL PRIVILEGES` on that one database only) |
-| Database server | one | two: standard, and restricted for ERPNext |
-| Cache (Redis) and background workers | shared | per app |
-| Passwords and keys on disk | one shared volume | one volume per app |
-| Backup and restore | the whole system at once | per app, encrypted |
-| Network | one flat network | private networks per app; a narrow channel between apps |
-| Who can sign in | one user table | one user table on the identity site, copied (without passwords) to app sites |
+**ERPNext database** (owned by the ERPNext site; relevant tables only)
 
-### 2.8 How a new app is added
+```mermaid
+erDiagram
+  "Customer" {
+    string name PK
+    string customer_name
+    string customer_type
+    string customer_group
+    string territory
+    int disabled
+  }
+  "Sales Invoice" {
+    string name PK
+    string customer FK "Customer"
+    int docstatus
+    float outstanding_amount
+  }
+  "GL Entry" {
+    string name PK
+    string voucher_no FK "Sales Invoice"
+    float debit
+    float credit
+  }
+  "Employee" {
+    string name PK
+    string user_id FK "User"
+  }
+  "User" {
+    string name PK "email, copy without password"
+    int enabled
+  }
+  "Has Role" {
+    string parent FK "User"
+    string role "NXERP Access: ERPNext, Sales User ..."
+  }
+  "Sales Invoice" }o--|| "Customer" : "billed to"
+  "GL Entry" }o--o| "Sales Invoice" : "posted by"
+  "Employee" }o--o| "User" : "login"
+  "User" ||--o{ "Has Role" : "has"
+```
 
-1. Copy an environment template (Phase 2) and give the new app its own site name and database tier.
-2. Add one entry for it to the app registry in `apps/nxerp_platform/nxerp/registry.py`, with its web address.
-3. Create its site and grant access from the identity site.
-4. Add its rows to the access tests in `apps/nxerp_platform/nxerp/tests/test_access_matrix.py`.
-
-No existing app is touched.
-
-### 2.9 What can go wrong, and what happens
+**What links the three databases?** Not foreign keys, and not queries. Only **identifiers stored as plain values** and resolved through an API:
 
 ```mermaid
 flowchart LR
-  F1["Identity site down"] --> M1["New logins fail; signed-in users continue until their session ends"]
-  F2["Access grant not delivered"] --> M2["User is not created on the app, so denied; retry and nightly check fix it"]
-  F3["ERPNext down"] --> M3["Helpdesk shows customer name only; no ticket lost"]
-  F4["Service token leaked"] --> M4["Read-only small answer only; rotate token"]
+  subgraph DBID["Identity database"]
+    U1["User.name = the email"]
+  end
+  subgraph DBHD["Helpdesk database"]
+    U2["User.name = the same email (copy, no password)"]
+    TK["HD Ticket.customer"]
+    HC["HD Customer.erpnext_customer"]
+  end
+  subgraph DBERP["ERPNext database"]
+    U3["User.name = the same email (copy, no password)"]
+    CU["Customer.name"]
+  end
+  U1 -. "copied by access-grant provisioning (API)" .-> U2
+  U1 -. "copied by access-grant provisioning (API)" .-> U3
+  TK --> HC
+  HC -. "plain text ID, resolved by the read-only API, no foreign key" .-> CU
+```
+
+**Who owns each kind of data (single source of truth)**
+
+| Data | Owner | Stored in | Everyone else gets it by |
+| --- | --- | --- | --- |
+| Users, passwords, 2FA secrets | identity site | identity database | a copy of the user (no password) pushed to each app |
+| "May open Helpdesk or ERPNext" | identity site | identity database (a role) | the same role copied to the app's user |
+| Customer master, invoices, ledger | ERPNext site | ERPNext database | Helpdesk: read-only API and a signed-event mirror |
+| Customer name and type, as seen by Helpdesk | ERPNext (source), Helpdesk keeps a copy | Helpdesk database (`HD Customer`) | n/a |
+| Tickets, messages, attachments, SLAs | Helpdesk site | Helpdesk database | nobody |
+| Contacts used in tickets | Helpdesk site (its own `Contact` table) | Helpdesk database | nobody |
+
+Note: Frappe creates its core tables (`User`, `Contact`, `Communication`, `File`) in every database. They have the same names and different rows in each database; none of them is shared.
+
+### 2.7 How data flows, end to end
+
+**The big picture: a data-flow diagram.** Rounded shapes are people and outside systems, boxes are processes, and cylinders are the three databases. **A process reads and writes only its own site's database.** Flows between sites go from process to process, over an API (bold arrows A, C, D, E; dashed arrow B). There is no arrow from any process to another site's database, because no such path exists.
+
+```mermaid
+flowchart TB
+  adm(["Administrator"])
+  usr(["Agent or customer"])
+  mail(["Mail server"])
+  subgraph IDS["Identity site"]
+    direction LR
+    P1["P1 Sign in"]
+    P2["P2 Manage access"]
+    D1[("D1 Identity database")]
+  end
+  subgraph HDS["Helpdesk site"]
+    direction LR
+    P3["P3 Handle tickets, show customer details"]
+    D2[("D2 Helpdesk database")]
+  end
+  subgraph ERPS["ERPNext site"]
+    direction LR
+    P4["P4 Serve and announce customer data"]
+    D3[("D3 ERPNext database")]
+  end
+  usr -->|"password, 2FA"| P1
+  usr -->|"tickets"| P3
+  mail -->|"support email"| P3
+  adm -->|"grant or revoke access"| P2
+  P1 <-->|"users, password hashes, roles"| D1
+  P2 -->|"roles and outbox"| D1
+  P2 ==>|"A: access grant (API)"| P3
+  P1 -.->|"B: who is this? (API)"| P3
+  P3 <-->|"tickets, messages, files, customer copy, users"| D2
+  P3 ==>|"C: read-only customer request (API)"| P4
+  P4 ==>|"D: small answer (API)"| P3
+  P4 ==>|"E: customer changed, signed webhook (API)"| P3
+  P4 <-->|"customers, invoices, ledger"| D3
+```
+
+**Flow 1. Give someone access to Helpdesk.** The change is written in the identity database, queued, and delivered to the Helpdesk database through the Helpdesk site's API.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Adm as Administrator
+  participant IS as Identity site
+  participant IDB as Identity database
+  participant HS as Helpdesk site
+  participant HDB as Helpdesk database
+  Adm->>IS: give user@example.test access to Helpdesk
+  IS->>IDB: write role NXERP Access: Helpdesk on the user
+  IS->>IDB: write outbox row: enable this user on Helpdesk
+  IS-->>Adm: saved
+  Note over IS,IDB: a background job picks up the outbox row
+  IS->>HS: provision_user (service token, idempotency key)
+  HS->>HDB: create or enable the user, add the role (no password)
+  HS-->>IS: ok
+  IS->>IDB: mark the outbox row sent
+  Note over IS,HS: every night both user lists are compared and differences repaired
+```
+
+**Flow 2. Sign in once, open Helpdesk.** The password is checked only against the identity database. The Helpdesk database is asked only "is this user enabled here, with which roles?"
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as User
+  participant HS as Helpdesk site
+  participant IS as Identity site
+  participant IDB as Identity database
+  participant HDB as Helpdesk database
+  U->>HS: open the Helpdesk address
+  HS-->>U: not signed in: go to the identity site
+  U->>IS: password (and 2FA if set)
+  IS->>IDB: read user, check password hash and 2FA secret
+  IDB-->>IS: ok
+  IS-->>U: back to Helpdesk with a one-time code
+  U->>HS: here is the code
+  HS->>IS: who is this? (server to server)
+  IS-->>HS: name and email
+  HS->>HDB: read user: enabled here? which roles?
+  HDB-->>HS: enabled, has NXERP Access: Helpdesk
+  HS-->>U: signed in to Helpdesk
+```
+
+**Flow 3. A customer emails support.** Everything stays inside the Helpdesk database. No other database is touched.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor C as Customer
+  participant M as Mail server
+  participant HS as Helpdesk site
+  participant HDB as Helpdesk database
+  C->>M: email to the support address
+  HS->>M: fetch new mail (Email Account polling)
+  HS->>HDB: find the Contact and HD Customer by sender
+  HS->>HDB: create HD Ticket and Communication, save attachments (File)
+  HS->>HDB: assign an agent (ToDo), add a notification
+  HS-->>C: acknowledgement email
+```
+
+**Flow 4. An agent opens a ticket and needs customer details from ERPNext.** The only cross-application read, and it goes through an API.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor A as Agent
+  participant HS as Helpdesk site
+  participant HDB as Helpdesk database
+  participant HC as Helpdesk cache
+  participant ES as ERPNext site
+  participant EDB as ERPNext database
+  A->>HS: open a ticket
+  HS->>HDB: read HD Ticket and HD Customer (the local copy)
+  HS->>HC: customer details cached?
+  HC-->>HS: no
+  HS->>ES: GET customer_context (read-only token)
+  ES->>EDB: read Customer, count open Sales Invoices
+  EDB-->>ES: rows
+  ES-->>HS: small answer: name, type, group, open invoice count
+  HS->>HC: keep for 5 minutes
+  HS-->>A: ticket plus customer details
+```
+
+If ERPNext is down, step 5 fails and the agent sees the customer name from the local copy, with a note. No ticket is lost.
+
+**Flow 5. A customer is created or changed in ERPNext.** ERPNext announces the change; Helpdesk updates its own copy. Helpdesk never writes to ERPNext.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor U as ERP user
+  participant ES as ERPNext site
+  participant EDB as ERPNext database
+  participant HS as Helpdesk site
+  participant HDB as Helpdesk database
+  U->>ES: create or edit a Customer
+  ES->>EDB: write Customer
+  ES->>HS: signed webhook: customer changed (id, name, type)
+  HS->>HS: verify the signature and the token
+  HS->>HDB: update HD Customer (name, type, ERPNext id)
+  Note over ES,HS: if the message is lost, a nightly pull from ERPNext repairs the copy
+```
+
+**Summary of the five flows: what is read and written where**
+
+| Flow | Reads from | Writes to | Crosses a database boundary? |
+| --- | --- | --- | --- |
+| 1 Grant access | identity database | identity database (role, outbox), then Helpdesk database (user, role) | Yes, by API only, never by a database connection |
+| 2 Sign in | identity database, Helpdesk database | identity cache, Helpdesk cache | Yes, "who is this?" by API |
+| 3 Ticket from email | Helpdesk database | Helpdesk database | No |
+| 4 Customer details | Helpdesk database, ERPNext database | Helpdesk cache | Yes, one read-only API call |
+| 5 Customer changed | ERPNext database | ERPNext database, then Helpdesk database (the copy) | Yes, signed message |
+
+**Backups follow the same boundaries.** Each database gets its own encrypted backup and its own restore. Restoring Helpdesk never touches ERPNext (Phase 1 and Section 6).
+
+### 2.8 How a new app is added
+
+1. Copy an environment template (Phase 2) and give the new app its own site name, its own database and database login, and a database server tier.
+2. Add one entry for it to the app registry in `apps/nxerp_platform/nxerp/registry.py`, with its web address.
+3. Create its site, then grant access from the identity site.
+4. Add its rows to the access tests in `apps/nxerp_platform/nxerp/tests/test_access_matrix.py`. Its database login appears as a new row and a new column of the access matrix in 2.5, denied for everyone else.
+
+No existing app or database is touched.
+
+### 2.9 What can go wrong, and what is not protected
+
+```mermaid
+flowchart LR
+  F1["Identity site down"] --> M1["New logins fail; people already signed in continue until their session ends"]
+  F2["Access grant not delivered"] --> M2["User is not created on the app, so denied; retry and the nightly check fix it"]
+  F3["ERPNext down"] --> M3["Helpdesk shows the customer name only; no ticket lost"]
+  F4["Service token leaked"] --> M4["Read-only small answer only; rotate the token"]
   F5["Database admin password leaked"] --> M5["Reaches one database server only"]
   F6["Server itself compromised"] --> M6["NOT PROTECTED: every app on that server"]
   F7["Grants out of sync"] --> M7["Nightly check reports and repairs"]
-  F8["Webhook lost"] --> M8["Nightly pull repairs the customer mirror"]
+  F8["Webhook lost"] --> M8["Nightly pull repairs the customer copy"]
 ```
-
-**What this design does NOT protect against**
 
 | Not protected | Why | What reduces the risk |
 | --- | --- | --- |
-| Someone taking over the **server or Docker itself** | all apps run on one machine by default | move an app to its own machine when a trigger is met (Section 2.10) |
+| Someone taking over the **server or Docker itself** | all apps run on one machine by default | move an app to its own machine when a trigger in 2.10 is met |
 | Someone taking over the **identity site** | it decides who may open what | it holds no business data; admins use 2FA; grants are logged |
-| A **valid user misusing** their own access | access is by role | Frappe permissions, audit, the `nxerp` gate |
+| A **valid user misusing** their own access | access is by role | RBAC, audit, the `nxerp` gate |
 | An **infrastructure admin** who holds database admin passwords or backups | they exist | separate custodians; backup key kept apart |
 | A bug in **Frappe itself** | the same code runs in every app | each app yields only its own database; pinned versions; upstream-security runbook |
-| **Overload** of the shared machine | no resource limits today | container limits, connection limits |
+| **Overload** of the shared machine or standard database server | no resource limits today | container limits, connection limits, the restricted server for ERPNext |
 | **Stolen backups** | backups hold data and `encryption_key` | encrypted backups (Phase 1) |
 
 ### 2.10 When an app should move to stronger separation
 
 | Level | Move an app here when |
 | --- | --- |
-| Standard database server (default) | normal business data |
-| Restricted database server | it holds payroll, tax, bank or other regulated data, or is internet-facing and holds finance data, or needs a different restore time |
-| Its own machine | a client or regulator demands physical separation, or a separate admin team runs it, or it needs more resources than limits can give |
+| 1: own database on the standard server (default) | normal business data |
+| 2: own database server (restricted) | it holds payroll, tax, bank or other regulated data, or is internet-facing and holds finance data, or needs a different restore time |
+| 3: own machine | a client or regulator demands physical separation, or a separate admin team runs it, or it needs more resources than limits can give |
 
 ### 2.11 Alternatives we rejected
 
 | Alternative | Why not | What would make us reconsider |
 | --- | --- | --- |
-| Keep one site and harden it | One database login still reaches every table. We do the cheap parts anyway (Phase 1) | none |
-| One site per app but all on one shared environment | They would still share the cache, workers, scheduler and the file with every site's passwords | accepting that exposure to save effort |
+| **Keep the shared database and rely on RBAC** | RBAC does not limit what code can read; this is the problem | none |
+| **Shared database with separate schemas or table prefixes per app** | still one database and one login (or logins that Frappe cannot use per app); non-standard for Frappe; Azure's multitenancy guidance lists table-based isolation inside one database as an antipattern (S13), and the same reasoning applies | none |
 | Several database logins inside one site | Frappe uses one database login per site connection | an upstream feature |
-| Splitting tables by prefix or schema in one database, views across databases, patching Frappe's database layer, shared logins | non-standard, and they keep the shared-login exposure; also excluded in your brief | none |
-| ERPNext as the login provider (no identity site) | One fewer thing to run, but login would depend on the finance system | you accept that |
+| Views or grants across databases, patching Frappe's database layer, shared logins | reintroduce the shared-database coupling; excluded by your brief | none |
+| One site per app, but all on one shared environment | still share the cache, workers, scheduler and the file holding every site's passwords | accepting that exposure to save effort |
+| ERPNext site as the login provider (no identity site) | one fewer thing to run, but login would depend on the finance system | you accept that |
 | A separate machine per app now | cost and work not justified by the risks on record | the triggers in 2.10 |
 | Rewrite apps as services or use Virtual DocTypes | big effort; no isolation gain over a read API | live cross-app joins needed |
 | An external login system (Keycloak) or SAML now | Frappe v16.53.0 has no native SAML; one more service. Keycloak can be added later through the same Social Login Key | enterprise single sign-on requirement |
@@ -354,45 +720,71 @@ flowchart LR
 | **Stack** | One site together with its own containers, cache and passwords |
 | **Database login (account)** | A username and password that may use a database; each app has its own |
 | **Identity site** | The site that holds users, passwords and "who may open which app" |
-| **Service window** | The narrow, read-only app-to-app channel |
+| **Federated identity / SSO** | One login service vouches for the user to other applications |
+| **System of record** | The one place that owns a kind of data |
 | **Token** | A key for a program (not a person) to call an API |
 | **Webhook** | A message sent automatically when something changes, signed so it can be checked |
 | **Tier** | A class of database server: standard or restricted |
 
-## Section 3. Proof
+## Section 3. Proof: where this architecture is used in the real world
 
-Rule applied: a vendor using a similar word is not proof. For each source I say what it supports for **our** case (Frappe sites on MariaDB, one organisation) and what it does not.
+This section answers one question: **is "Database per Application, with one federated login and API-only integration" a real, proven approach, used to solve the same kind of problem?** Every source below was opened on 2026-11-03. I say what each source actually says, who published it, and how strong it is as proof. Where evidence is thin I say so (3.4).
 
-### 3.1 Sources opened (all retrieved 2026-11-03)
+### 3.1 What is being proven
 
-| # | Source | What it says | What it supports for us | Quality |
+| Claim | Meaning |
+| --- | --- |
+| **A** | Giving each application its own private database (instead of sharing one) is the standard, documented answer to the shared-database problem. |
+| **B** | It works together with **one shared login**: you do not need a shared database to have single sign-on. |
+| **C** | Applications should exchange data through **APIs and events**, not through each other's tables. |
+| **D** | Two databases on the **same server** is acceptable, as long as they do not share schemas or tables. |
+| **E** | The **shared database** is the recognised problem, and the cause of the symptoms in Part 1. |
+
+### 3.2 The real-world evidence
+
+| ID | Who and what, and where I read it | What it actually says or does | Matches our design | Strength |
 | --- | --- | --- | --- | --- |
-| E1 | Frappe `frappe/database/db_manager.py` and `frappe/database/mariadb/setup_db.py` at v16.53.0 (raw.githubusercontent.com/frappe/frappe/v16.53.0/...) | `CREATE USER IF NOT EXISTS '{user}'@'{host}'`; `GRANT {ALL PRIVILEGES or a list} ON {target}.* TO ...`; setup runs `create_user`, `create_database(db_name)`, `grant_all_privileges(db_name, db_user)` | **The mechanism**: one account per site, database-level grant, no global privilege | read directly |
-| E2 | Frappe `installer.py`, `config.py`, `__init__.py` at v16.53.0 | `db_name` generated per site; `site_config.json` holds `db_name`, `db_password`, `db_user`; site config overrides common config; `connect()` uses `conf.db_user or db_name` | one connection identity per site, so no per-app accounts inside a site | summarised by the fetch tool |
-| E3 | Frappe `redis_wrapper.py`, `background_jobs.py`, `scheduler.py` at v16.53.0 | cache keys prefixed by `db_name` on one Redis; job payload carries `site`, queues keyed by bench; one scheduler process per bench | **what sites on one bench share**, hence a stack per app | summarised |
-| E4 | Frappe `frappe/integrations/oauth2.py`, `oauth2_logins.py`, `social_login_key.json`, `system_settings.json`, `webhook.py` at v16.53.0 | provider endpoints (`authorize`, `get_token`, `openid_profile`, `/.well-known/openid-configuration`), Social Login Key provider "Frappe", `disable_user_pass_login`, signed webhooks with retries | **federation and event primitives exist in our pinned version**; no JWKS found, no native SAML (PR 28577 closed unmerged) | `system_settings.json` and `webhook.py` read directly, others summarised |
-| E5 | AWS Well-Architected SaaS Lens, "Silo, pool, and bridge" (docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html) | silo = dedicated resources (for example a separate database or stack); pool = shared; bridge = mixed per component by regulatory profile and noisy-neighbour traits; silo still relies on shared identity and operations | **the tiering idea** (bridge), and that identity stays shared while data is siloed | read directly |
-| E6 | Azure Architecture Center, "Storage and data in multitenant solutions" (learn.microsoft.com/en-us/azure/architecture/guide/multitenant/approaches/storage-data) | options from shared database to dedicated database per tenant; isolate when tenants need their own keys or individual backup and restore policies; antipattern: **table-based isolation inside one database**; keep the other components shared for density | supports separate databases for different backup and restore policies, and **rejects our excluded table-prefix idea** | read directly |
-| E7 | microservices.io, "Database per service" (microservices.io/patterns/data/database-per-service.html) | private tables, schema or server per service; recommends barriers such as separate DB accounts and grants because developers bypass APIs; drawbacks: cross-service queries and transactions, operational complexity; remedies: API composition, CQRS views | supports "own data, access only through the owner's API" and predicts our hardest cost (cross-app reads, which we solve with a read API and a mirror) | read directly |
-| E8 | kubernetes.io, "Multi-tenancy" (kubernetes.io/docs/concepts/security/multi-tenancy/) | namespaces are logical isolation; "hard" multi-tenancy needs data-plane isolation; extreme cases need dedicated clusters or hardware; weigh cost | why a shared host is a stated residual risk (section 2.9) | partly read (page truncated at 100000 characters; sandboxing sections unread) |
-| E9 | Docker Compose file reference, networks (docs.docker.com/reference/compose-file/networks/) | `internal: true` creates an externally isolated network; services share a network only when both list it; example: `proxy` is isolated from `db` because they share no network | **the network control** for database and Redis isolation | read directly |
-| E10 | MariaDB GRANT reference (mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/grant) | privileges at global, database, table, column level; `REQUIRE SSL`; `MAX_USER_CONNECTIONS` | account hardening available in MariaDB; 11.8 applicability assumed | summarised |
-| E11 | Odoo deployment docs (odoo.com/documentation/18.0/administration/on_premise/deploy.html) | one Odoo server may serve several databases; `dbfilter` selects the database by host name and "is an important part of securing your deployment" | another ERP that runs several databases per server and routes by host name (our edge-by-host routing is the same idea); **the page states no isolation guarantee** (security sections truncated) | partly read |
+| **S1** | **Amazon Web Services**, Prescriptive Guidance: "Database-per-service pattern" Source: `docs.aws.amazon.com/prescriptive-guidance/latest/modernization-data-persistence/database-per-service.html` | Microservices "don't share a data layer"; "individual data stores cannot be directly accessed by other microservices, and persistent data is accessed only by APIs"; use it when services "have different compliance or security requirements for their databases"; IAM policies "ensure that data is kept private". Costs: queries that span services are hard; you manage several databases; you need API composition, CQRS or event sourcing for cross-service queries. | **A, C**; least privilege; our API window and mirror | Official vendor guidance |
+| **S2** | **Microsoft**, Azure Architecture Center: "Data considerations for microservices" Source: `learn.microsoft.com/en-us/azure/architecture/microservices/design/data-considerations` | "Two services shouldn't share a data store. Each service manages its own private data store, and other services can't access it directly." The rule prevents coupling through shared schemas. "**Services can safely share the same physical database server.** Problems occur when services share the same schema, or they read and write to the same set of database tables." Use "a single source of truth"; other services may hold their own eventually consistent copy; use events to build a materialized view. | **A, C, D**; our standard server; single owner per data; the customer copy in Helpdesk | Official vendor guidance |
+| **S3** | **Martin Fowler** (ThoughtWorks), bliki: "Integration Database" Source: `martinfowler.com/bliki/IntegrationDatabase.html` | "integration databases should be avoided"; "the database becomes a point of coupling between the applications that access it"; this "significantly increases the risk involved in changing those applications". | **E**; names today's setup | Respected practitioner |
+| **S4** | **Martin Fowler and James Lewis**, "Microservices" Source: `martinfowler.com/articles/microservices.html` | Enterprises often share one database across many applications, frequently for licensing reasons; "Microservices prefer letting each service manage its own database", as separate instances of the same technology or another system. Consistency across services is usually eventual. | **A, E** | Respected practitioners (the section heading was partly cut in the copy I read) |
+| **S5** | **Microsoft**, Power Platform: "Environments overview" (Dataverse) Source: `learn.microsoft.com/en-us/power-platform/admin/environments-overview` | An environment is "a container to separate apps that might have different roles, security requirements, or target audiences". Every environment can have its own Dataverse database. An app "is only permitted to connect to the data sources that are also deployed in that same environment", for example a Test app cannot connect to the Dev database. All environments sit under **one Microsoft Entra tenant**, the shared identity. | **A, B**: data silo per environment, one shared identity | Official product documentation (a line-of-business platform) |
+| **S6** | **Shopify Engineering**: "A Pods Architecture To Allow Shopify To Scale" Source: `shopify.engineering/a-pods-architecture-to-allow-shopify-to-scale` | After sharding they "needed to fully isolate each shard so a failure couldn't spiral out into a platform outage." "A pod consists of a set of shops that live on a fully isolated set of datastores." Shared resources "can only ever communicate to a single pod at a time. We don't allow any actions to reach across pods." Job workers, app servers and load balancers stay shared. | **A**; the blast-radius reason; a shared layer over isolated data | The company's own design claim (not independent) |
+| **S7** | **Martin Fowler**, "What do you mean by Event-Driven?" Source: `martinfowler.com/articles/201701-event-driven.html` | Event-carried State Transfer: update clients "in such a way that they don't need to contact the source system"; "What we gain is greater resilience, since the recipient systems can function." Down-side: "lots of data schlepped around and lots of copies." | **C**; our signed-event customer copy in Helpdesk | Respected practitioner |
+| **S8** | **OpenID Foundation**, "OpenID Connect Core 1.0" Source: `openid.net/specs/openid-connect-core-1_0.html` | "a simple identity layer on top of the OAuth 2.0 protocol." It "enables Clients to verify the identity of the End-User based on the authentication performed by an Authorization Server." The Authorization Code flow returns an authorization code that is exchanged for tokens. | **B**: one login service vouches for the user to other applications | Open standard (only the first part of the specification was read) |
+| **S9** | **Chris Richardson**, microservices.io: "Shared database" pattern Source: `microservices.io/patterns/data/shared-database.html` | One database shared by services where each "freely accesses data owned by other services using local ACID transactions." Drawbacks: schema changes must be coordinated with every team; "all services access the same database [so] they can potentially interfere with one another"; long transactions in one service can block another. | **E** | Practitioner reference (author of the book Microservices Patterns) |
+| **S10** | microservices.io: "API Composition" Source: `microservices.io/patterns/data/api-composition.html` | Once each service has its own database, "it is no longer straightforward to implement queries that join data from multiple services"; the answer is an API composer that calls each owner and joins in memory. Drawback: inefficient for large datasets. | **C**: how we read ERPNext details from Helpdesk | Practitioner reference |
+| **S11** | microservices.io: "Database per service" Source: `microservices.io/patterns/data/database-per-service.html` | Options: private tables, a private schema, or a database server per service (the heavier option for services that need it); recommends barriers such as separate database accounts and grants, because developers otherwise tend to bypass service APIs. Drawbacks: cross-service queries and consistency; operating several databases. | **A, D**; our three levels in 2.1; one login per database | Practitioner reference |
+| **S12** | **AWS**, Well-Architected SaaS Lens: "Silo, pool, and bridge models" Source: `docs.aws.amazon.com/wellarchitected/latest/saas-lens/silo-pool-and-bridge-models.html` | Silo = dedicated resources (for example a separate database or stack); pool = shared; bridge = a mix chosen per component by "the regulatory profile of a service's data". A silo "still relies on a shared identity, onboarding, and operational experience". | **B**: data siloed, identity shared; the ERPNext server tier | Official vendor guidance |
+| **S13** | **Microsoft**, Azure Architecture Center: "Storage and data in multitenant solutions" Source: `learn.microsoft.com/en-us/azure/architecture/guide/multitenant/approaches/storage-data` | A dedicated database per tenant isolates data; isolate when tenants need their own keys or individual backup and restore policies; **"Table-based isolation"** inside one database is listed as an **antipattern**; mix patterns, for example shared for most and dedicated for those with unusual requirements. | **A**; rules out "separate tables or prefixes inside one database"; the restricted tier | Official vendor guidance |
+| **S14** | **Frappe Framework** v16.53.0 (your pinned version), source Source: `raw.githubusercontent.com/frappe/frappe/v16.53.0/frappe/database/db_manager.py and mariadb/setup_db.py` | `bench new-site` creates one database and one database account per site: `CREATE USER ...` and `GRANT {ALL PRIVILEGES or a list} ON <db>.* TO ...`, a database-level grant, no global privilege. Frappe's own isolation unit is the **site with its own database**. | **A**: our design uses Frappe's native unit, not a workaround | Primary source (the code you run) |
+| **S15** | **Odoo**, deployment documentation Source: `odoo.com/documentation/18.0/administration/on_premise/deploy.html` | "a single Odoo system may run and serve a number of database instances"; the `dbfilter` setting selects the database by host name and "is an important part of securing your deployment". | **A, D** (weak): an ERP serving several separate databases by host name | Official, but states no isolation guarantee, and the security section was cut off in my copy |
+| **S16** | **Kubernetes**, "Multi-tenancy" Source: `kubernetes.io/docs/concepts/security/multi-tenancy/` | Namespaces give logical isolation. "Hard" multi-tenancy (tenants that do not trust each other) needs extra isolation of the data plane; "in more extreme cases" each tenant gets a dedicated cluster or even hardware, weighed against cost. | **D** limit: why a shared machine remains a stated residual risk | Official project documentation (page partly read) |
+| **S17** | **Docker**, Compose file reference: networks Source: `docs.docker.com/reference/compose-file/networks/` | `internal: true` makes "an externally isolated network"; services talk only on networks they share ("The proxy service is isolated from the db service, because they do not share a network in common"). | the private database networks | Official documentation |
+| **S18** | **MariaDB**, GRANT reference Source: `mariadb.com/docs/server/reference/sql-statements/account-management-sql-statements/grant` | Privileges can be given at global, database, table and column level; accounts can require TLS and be limited in connections. | one login per database, no global grant | Official documentation (version applicability to 11.8 assumed) |
 
-### 3.2 What blocks cross-access, what stays shared, where evidence is thin
+### 3.3 How the evidence supports each claim
 
-| Layer | What blocks cross-access | What stays shared | Evidence |
-| --- | --- | --- | --- |
-| Database | one account per site, database-level grant (E1); network on an internal Docker network (E9); optional host scope, TLS, connection limit (E10) | the DB server process if two stacks share an instance (standard tier) | E1, E9, E10 |
-| Runtime | one stack per app: own containers, Redis, `sites/` volume | host kernel, Docker daemon, edge proxy | E3, E8 |
-| Identity | OAuth login at one site, grants provisioned (E4, E5 "shared identity") | the identity site itself | E4, E5 |
-| Cross-app data | versioned API plus signed events (E4, E7) | the contract | E4, E7 |
+| Claim | Sources | Verdict |
+| --- | --- | --- |
+| **A.** Database per application is the standard answer | S1, S2, S4, S5, S6, S11, S13, S14 | **Strongly supported**: official guidance from two major cloud vendors, a product platform, a large company design, and the framework you already run |
+| **B.** It works with one shared login | S5, S8, S12 | **Supported**: Dataverse (silo databases under one Entra tenant), the SaaS Lens ("a silo still relies on a shared identity") and the OpenID Connect standard |
+| **C.** Exchange data through APIs and events | S1, S2, S7, S10 | **Supported** |
+| **D.** Same server is fine, shared schema is not | S2, S11 | **Supported** by one official source and one practitioner source; our restricted ERPNext server follows S11's "server per service" |
+| **E.** The shared database is the recognised problem | S3, S4, S9 | **Supported** |
 
-Thin or missing evidence (**UNRESOLVED**, do not rely on it): Frappe Cloud's real per-site isolation (marketing page and a search snippet only; the "isolation-mechanisms" page returned 404); Atlassian and Salesforce pooled designs and SAP multi-database models (not opened); documented failures of premature database splitting (not opened); container escape rates and sandboxing limits (Kubernetes page truncated); whether Frappe sessions live in Redis cache; whether Frappe login can map roles from claims; OIDC conformance (no `jwks` found); secrets-manager research (not done, so the design uses static per-stack credentials with a rotation runbook).
+### 3.4 Where the evidence is thin, and what does not transfer
 
-### 3.3 Tests you can run yourself to prove isolation
+- **Most sources are about microservices and cloud services, not ERPs on Frappe.** ERP-class evidence is thinner: Frappe itself (S14), Odoo (S15, weak) and Power Platform (S5). I did not open SAP, Oracle or Dynamics 365 material.
+- **Vendor documents and company blogs are design claims, not proof of outcomes.** S1, S2, S5, S6, S12 and S13 say what to do and why; none gives failure statistics.
+- **The sources prove the pattern, not our implementation.** Section 3.5 gives the tests that prove it for NXERP.
+- **The pattern has costs** (S1, S9, S10, S11): joining data across applications is harder and you run more databases. We accept that and use API composition (S10) and a small event-fed copy (S7).
+- **Not used, because they did not support a claim:** the Atlassian Jira database page (opened, states no rule about separate databases), the AWS "Implementing Microservices on AWS" page (returned only a title), Frappe Cloud isolation claims (marketing or snippet only).
+- **Not researched:** Amazon's and Netflix's internal practice, secrets managers, the OAuth security best-current-practice document, and the Kubernetes sandboxing sections (the page was cut off).
 
-Run them on a **staging copy or throwaway stacks** after Phase 2, never on production. Replace placeholders; never paste secrets into a ticket. `bench --site <site> mariadb` opens a SQL client as that site's own account without printing the password (**UNRESOLVED**: needs the `mysql` client inside the image; if absent, use `docker compose exec` into the DB with a test account created for this purpose).
+### 3.5 Tests you can run yourself to prove isolation in NXERP
+
+Run them on a **staging copy or throwaway stacks** after Phase 2, never on production. Replace placeholders; never paste secrets into a ticket. `bench --site <site> mariadb` opens a SQL client as that site's own account without printing the password (**UNRESOLVED**: it needs the `mysql` client inside the image; if absent, use `docker compose exec` into the database server with a test account created for this purpose).
 
 | # | What it proves | Command (run from the repository root unless stated) | Expected result |
 | --- | --- | --- | --- |
@@ -408,6 +800,15 @@ Run them on a **staging copy or throwaway stacks** after Phase 2, never on produ
 | T10 | a webhook with a bad signature is refused | `curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'X-Frappe-Webhook-Signature: bad' -d '{}' http://hd-backend:8000/api/method/helpdesk.integrations.erpnext.events.receive_customer_event` from inside the erp backend container | `401`/`403`; and nothing written |
 | T11 | per-app backup and restore works alone | take a backup of one stack, restore it into a throwaway project (`deploy/scripts/restore.sh --yes <dir>` with `NXERP_COMPOSE_PROJECT=nxerp-scratch`), run `deploy/scripts/healthcheck.sh` | restore exits 0, health passes, other stacks untouched |
 | T12 | no secrets in git or images | `gitleaks detect --source . --no-banner` and `docker history --no-trunc <image> \| grep -ci password` | zero findings, `0` |
+
+### 3.6 Frappe facts this design depends on (mechanism, not real-world proof)
+
+| Fact | Why it matters | Source |
+| --- | --- | --- |
+| Several sites on one bench share `common_site_config.json`, the Redis servers (cache keys are only prefixed by the database name), the worker pool, one scheduler process per bench, and the `sites/` volume that holds every site's passwords | a separate database is not enough; each app also needs its own stack | Frappe v16.53.0: `frappe/config.py`, `frappe/utils/redis_wrapper.py`, `frappe/utils/background_jobs.py`, `frappe/utils/scheduler.py` (read through a summarising fetch tool) |
+| Frappe can act as an OAuth 2.0 provider (`authorize`, `get_token`, `openid_profile`) and a `Social Login Key` of provider "Frappe" can accept it; no JWKS function and no native SAML were found | single sign-on is possible with built-in features; the Phase 3 spike confirms the details | Frappe v16.53.0: `frappe/integrations/oauth2.py`, `oauth2_logins.py` (summarised) |
+| `System Settings.disable_user_pass_login` exists and warns to configure a Social Login Key first | the lockout rule in Phase 3 | `frappe/core/doctype/system_settings/system_settings.json` (read directly) |
+| `Webhook` can sign the body with HMAC-SHA256 (`X-Frappe-Webhook-Signature`), tries 3 times, and only logs after that | signed events, plus the nightly pull | `frappe/integrations/doctype/webhook/webhook.py` (read directly) |
 
 ## Section 4. Codebase impact
 
@@ -450,7 +851,7 @@ Paths were discovered in the repository. **JUDGMENT** on the amount of change; t
 | --- | --- |
 | Helpdesk `doc_events` on `Customer`, `User Permission`, `DocShare` (`hooks.py:82-100`) and `mirror_sync.py`, `user_permission.py`, `doc_share.py` | a signed-webhook receiver and a read-only pull client |
 | The single `mariadb` service and shared `redis-*` services in `deploy/docker/compose/staging-like/compose.yaml` | per-stack Redis; two MariaDB instances (kept in place until cutover so rollback stays possible) |
-| `docs/architecture/adding-an-app.md` steps | the stack-template procedure (section 2.8) |
+| `docs/architecture/adding-an-app.md` steps | the stack-template procedure (section 2.6) |
 
 ### 4.4 New
 
@@ -489,6 +890,22 @@ Paths were discovered in the repository. **JUDGMENT** on the amount of change; t
 **How Helpdesk is extracted:** restore a full backup of the live site into the new `hd` site, then run `bench --site hd.<domain> uninstall-app erpnext` (and `payments`) and prune orphaned core rows. Frappe has no per-app export, so this keeps record names, creation and modified stamps, Versions, comments, assignments, email threads (`Communication`), attachments (`File` rows plus the file tree) and `Dynamic Link` rows exactly (**UNRESOLVED** until rehearsed).
 **How `id` is built:** a fresh site with `nxerp` only, then an identity-only copy of `User`, `Has Role`, `Role`, `Role Profile` and the user rows of `__Auth` (password hashes and 2FA secrets), so logins and 2FA keep working without a forced reset (**UNRESOLVED**: `__Auth` layout in v16.53.0 to confirm).
 **Users on the app sites** keep their rows (ownership and audit links need them); the identity site is the source of truth for who is enabled.
+
+```mermaid
+flowchart TD
+  OLD[("Old shared database: all apps")]
+  OLD -->|"1 freeze, then a verified full backup (RP0)"| BK["Encrypted backup RP0"]
+  BK -->|"2 restore a full copy"| HDX[("New Helpdesk database, full copy")]
+  HDX -->|"3 uninstall ERPNext and payments, prune ERP-only rows"| HDY[("Helpdesk database: only Helpdesk data")]
+  OLD -->|"4 copy users, roles, password hashes, 2FA secrets only"| IDX[("New identity database")]
+  HDY -->|"5 reconcile: counts, name sets, file hashes, message ids"| REC{"All equal?"}
+  REC -->|"yes: open to customers"| LIVE["Helpdesk and identity live"]
+  REC -->|"no: stop and unfreeze; the old system is still complete"| OLD
+  LIVE -->|"6 after decision point D: remove Helpdesk from the old database"| ERPONLY[("Old database now holds ERPNext only")]
+  ERPONLY -->|"7 backup RP-erp, restore into the restricted server"| ERPNEW[("New ERPNext database on the restricted server")]
+```
+
+The same movement as a picture: the old database is never changed until step 6, which is why rollback is real until the decision point D.
 
 | What to preserve | Mechanism | Check |
 | --- | --- | --- |
@@ -689,7 +1106,7 @@ SAFETY (applies to everything below)
 
 READ FIRST
 1. CLAUDE.md and docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Part 1 and Section 3.3 tests T1-T6)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Part 1 and Section 3.5 tests T1-T6)
 3. deploy/scripts/lib.sh (the helpers dc, inbench, bench; variables NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES), deploy/scripts/healthcheck.sh (style to copy)
 4. deploy/docker/compose/staging-like/compose.yaml
 
@@ -1013,7 +1430,7 @@ SAFETY (applies to everything below)
 
 READ FIRST
 1. CLAUDE.md, docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 2.3, 2.4, 2.10; Phase 2)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.4, 2.5, 2.10; Phase 2)
 3. deploy/docker/compose/staging-like/compose.yaml (copy the mariadb service: image variable, command flags, healthcheck, env style), deploy/env/staging-like/.env.example, deploy/versions.env
 
 DELIVERABLES (exact)
@@ -1053,7 +1470,7 @@ SAFETY (applies to everything below)
 
 READ FIRST
 1. CLAUDE.md, docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.3 to 2.5; Phase 2)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.4 to 2.7; Phase 2)
 3. deploy/docker/compose/staging-like/compose.yaml (the pattern to copy: shared anchor, configurator, create-site with profile init, backend, websocket, queue-worker, scheduler, redis), deploy/docker/entrypoint.sh, deploy/docker/install_apps.sh
 4. deploy/scripts/lib.sh, healthcheck.sh, deploy.sh, backup.sh, restore.sh (they are parameterised by NXERP_SITE, NXERP_COMPOSE_FILE, NXERP_COMPOSE_PROJECT, NXERP_ENV_FILES, NXERP_SERVICE, NXERP_EXPECT_APPS: reuse them, do not fork them)
 
@@ -1097,7 +1514,7 @@ SAFETY (applies to everything below)
 
 READ FIRST
 1. CLAUDE.md, docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 3.3 tests T1-T6; Phase 2)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Section 3.5 tests T1-T6; Phase 2)
 3. deploy/docker/compose/staging-like/nginx.conf.template and compose.yaml (the proxy service), deploy/docker/compose/isolated/ (from 2A and 2B), scripts/isolation_audit.sh (from Phase 1), docs/runbooks/deploy.md, .github/workflows/ci.yml (the step that runs `docker compose config -q` with dummy env)
 
 DELIVERABLES (exact)
@@ -1232,7 +1649,7 @@ curl -s https://hd.<domain>/api/method/ping
 
 #### Step 2.8 Run the isolation tests T1 to T6 and record them
 
-Use Section 3.3 of this document (T1 to T6) with the real names, or `scripts/isolation_audit.sh cross-read reach ports hostnames`. Paste redacted outputs into `docs/architecture-isolation/measurements.md` under "Phase 2 tests".
+Use Section 3.5 of this document (T1 to T6) with the real names, or `scripts/isolation_audit.sh cross-read reach ports hostnames`. Paste redacted outputs into `docs/architecture-isolation/measurements.md` under "Phase 2 tests".
 **Expected:** every test shows the expected denial or `blocked`. **Check:** if T1 returns a row, stop: the account is too broad; fix before continuing (look at `SHOW GRANTS`). **Undo:** none (read-only tests).
 
 ### 4. Files changed
@@ -1321,7 +1738,7 @@ SAFETY (applies to everything below)
 
 READ FIRST
 1. CLAUDE.md, docs/PROGRESS.md
-2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.5 and 3; Phase 3)
+2. docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 2.7 and 3; Phase 3)
 3. In the bench (apps/frappe at v16.53.0): frappe/integrations/oauth2.py, oauth2_logins.py, frappe/utils/oauth.py, frappe/integrations/doctype/social_login_key/, oauth_client/, oauth_settings/, frappe/www/login.py, frappe/core/doctype/system_settings/system_settings.json, frappe/integrations/doctype/webhook/
 4. docs/runbooks/login-recovery.md
 
@@ -1365,7 +1782,7 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/spike-federation.md (from 3A; if absent, use the blueprint Section 2.5)
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/spike-federation.md (from 3A; if absent, use the blueprint Section 2.7)
 2. docs/adr/ADR-003-access-model.md, ADR-004-route-map.md, ADR-004-amendment-1.md, ADR-005-code-placement-and-dependency-rules.md, docs/architecture/routes.md
 3. apps/nxerp_platform/nxerp/registry.py, routing.py, launcher.py, install.py, www/login.py, www/login.html, www/nxerp/go.py, www/nxerp/apps.py, tests/test_registry.py, test_routing.py, test_unified_experience.py, tests/utils.py
 4. scripts/check_architecture.py (apps never import each other; nxerp must not import erpnext or helpdesk)
@@ -1575,7 +1992,7 @@ Local login means typing a password on the app site itself. Disable it only afte
 
 1. Set a break-glass `Administrator` password on each app site and store it offline: `deploy/scripts/stack.sh hd bench set-admin-password '<new password>'` (it appears in your shell history; clear it with `history -c`). Read `docs/runbooks/login-recovery.md` now: it says how to re-enable local login if SSO fails.
 2. On the app site open `https://hd.<domain>/app/system-settings`, tick "Disable Username/Password Login", Save.
-3. Re-run T7 (Section 3.3).
+3. Re-run T7 (Section 3.5).
 
 **Expected:** the `/login` page offers only the SSO button; a direct password POST issues no `sid` cookie. **Check:** the test user still gets in through `id`. **Undo (if locked out):** in an interactive terminal run `deploy/scripts/stack.sh hd bench console` and type `frappe.db.set_single_value("System Settings", "disable_user_pass_login", 0)` then `frappe.db.commit()`. (**UNRESOLVED:** the runbook's commands are untested; test this undo on staging before relying on it.)
 
@@ -1692,7 +2109,7 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.6; Phase 4)
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.7; Phase 4)
 2. docs/adr/ADR-005-code-placement-and-dependency-rules.md, scripts/check_architecture.py, apps/nxerp_platform/nxerp/audit.py, apps/nxerp_platform/nxerp/federation/ (Phase 3, for style and the Peer client)
 3. In the bench: the pinned ERPNext Customer and Sales Invoice DocType JSON (apps/erpnext/erpnext/selling/doctype/customer/customer.json and apps/erpnext/erpnext/accounts/doctype/sales_invoice/sales_invoice.json) to confirm every field name below; frappe/integrations/doctype/webhook/ (custom headers, enable_security, webhook_secret); frappe/rate_limiter.py. If a field does not exist at the pinned version, drop it from the DTO and say so in docs/architecture/bridge-v1.md.
 
@@ -1734,7 +2151,7 @@ SAFETY (applies to everything below)
 - Commit message trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 
 READ FIRST
-1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.6; Phase 4)
+1. CLAUDE.md, docs/PROGRESS.md, docs/architecture-isolation/NXERP_Isolation_Blueprint.md (Sections 1.3, 2.7; Phase 4)
 2. apps/helpdesk/helpdesk/hooks.py (lines 77-125), apps/helpdesk/helpdesk/integrations/erpnext/ (every file: api.py, customer.py, user_permission.py, doc_share.py, mirror_sync.py, utils.py, test_erpnext_integration.py, test_utils.py), apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py and hd_customer.json, apps/helpdesk/helpdesk/helpdesk/doctype/erpnext_hd_settings/, apps/helpdesk/helpdesk/patches.txt
 3. apps/nxerp_platform/nxerp/nxerp_platform/doctype/nxerp_peer/ (the Peer record holds internal_url, keys and webhook_secret)
 
@@ -1849,7 +2266,7 @@ deploy/scripts/stack.sh erp bench set-config nxerp_bridge_mode 1
 
 #### Step 4.5 Run the negative tests T9 and T10, and the daily pull
 
-Run T9 and T10 from Section 3.3, then `deploy/scripts/stack.sh hd bench execute helpdesk.integrations.erpnext.events.run_daily_pull`. **Expected:** no token gives `401`/`403`; a bad signature gives `401`/`403` and writes nothing; the pull reports the number of customers upserted (0 if nothing changed). **Check:** note the counts in `measurements.md`. **Undo:** none (no data written by the tests).
+Run T9 and T10 from Section 3.5, then `deploy/scripts/stack.sh hd bench execute helpdesk.integrations.erpnext.events.run_daily_pull`. **Expected:** no token gives `401`/`403`; a bad signature gives `401`/`403` and writes nothing; the pull reports the number of customers upserted (0 if nothing changed). **Check:** note the counts in `measurements.md`. **Undo:** none (no data written by the tests).
 
 #### Step 4.6 Watch the contract in CI
 
@@ -2138,7 +2555,7 @@ deploy/scripts/cutover.sh reconcile
 date -u +%FT%TZ       # write the end time down
 ```
 
-**Expected:** every command exits 0; `reconcile` prints a report path with `RESULT: PASS`. **Check:** open the report: counts per Helpdesk DocType, `Communication` by ticket, file hashes and message ids all equal; ERP counts on the source unchanged. Then run T1 to T8 from Section 3.3 against the rehearsal stacks, and sign in as a seeded fake user at `http://id.localhost:8080` to confirm single sign-on and 2FA. Then rehearse the way back:
+**Expected:** every command exits 0; `reconcile` prints a report path with `RESULT: PASS`. **Check:** open the report: counts per Helpdesk DocType, `Communication` by ticket, file hashes and message ids all equal; ERP counts on the source unchanged. Then run T1 to T8 from Section 3.5 against the rehearsal stacks, and sign in as a seeded fake user at `http://id.localhost:8080` to confirm single sign-on and 2FA. Then rehearse the way back:
 
 ```
 # create two fake tickets on hd, then:
