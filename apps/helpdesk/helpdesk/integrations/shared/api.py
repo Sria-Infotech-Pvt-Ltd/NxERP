@@ -1,4 +1,4 @@
-"""What the Helpdesk screens call for shared customer data. Off unless the site config key `nxerp_shared_read` is set.
+"""What the Helpdesk screens call for shared customer data.
 
 `get_customer_card` reads through the Read API (never raises: a failure is a banner flag, the ticket stays usable). `update_customer` and
 `update_contact` change NXERP only through its command API, as the signed-in agent; a refusal is shown to the agent with NXERP's own
@@ -9,7 +9,6 @@ import frappe
 from frappe import _
 
 from helpdesk.integrations.shared import command_client, read_client
-from helpdesk.integrations.shared.settings import is_on
 from helpdesk.utils import is_agent
 
 CUSTOMER_FIELDS = (
@@ -33,11 +32,6 @@ def _reference(hd_customer: str) -> str | None:
 
 
 def _require(hd_customer: str, ptype: str) -> str:
-    if not is_on():
-        frappe.throw(
-            _("Shared customer data is not enabled on this site"),
-            frappe.ValidationError,
-        )
     if not hd_customer or not frappe.db.exists("HD Customer", hd_customer):
         frappe.throw(_("No such customer"), frappe.DoesNotExistError)
     # the change goes to NXERP, not to Helpdesk's own record: the person must be a Helpdesk agent who can see this customer
@@ -57,8 +51,6 @@ def _require(hd_customer: str, ptype: str) -> str:
 @frappe.whitelist()
 def get_customer_card(hd_customer: str) -> dict:
     """The customer card of a ticket: details from the Read API plus how fresh they are. Never raises into the page."""
-    if not is_on():
-        return {"enabled": False}
     try:
         frappe.has_permission("HD Customer", "read", hd_customer, throw=True)
     except frappe.PermissionError:
@@ -223,7 +215,6 @@ def get_status() -> dict:
     from helpdesk.integrations.external.client import get_setting
 
     return {
-        "enabled": is_on(),
         "read_configured": bool(
             get_setting(read_client.URL_NAME) and get_setting(read_client.TOKEN_NAME)
         ),

@@ -14,9 +14,7 @@ import frappe
 import requests
 from frappe.tests.utils import FrappeTestCase
 
-from helpdesk.integrations.erpnext.utils import should_sync
 from helpdesk.integrations.shared import api, command_client, read_client
-from helpdesk.integrations.shared.settings import refuse_customer_write
 
 ENV = {
     "NXDESK_SHARED_API_URL": "http://shared-api.example.test:8080",
@@ -69,7 +67,7 @@ class SharedCase(FrappeTestCase):
         # a site that really is configured (staging) must not leak its own settings into these tests: blank them, the environment patch supplies the values
         conf = patch.dict(
             frappe.conf,
-            {"nxerp_shared_read": 1, **dict.fromkeys([*ENV, "NXDESK_NXERP_SITE"], "")},
+            dict.fromkeys([*ENV, "NXDESK_NXERP_SITE"], ""),
         )
         conf.start()
         self.addCleanup(conf.stop)
@@ -90,7 +88,6 @@ class SharedCase(FrappeTestCase):
                 **kw,
             }
         )
-        doc.flags.ignore_erpnext_sync = True
         doc.insert(ignore_permissions=True)
         self.addCleanup(
             frappe.delete_doc,
@@ -597,19 +594,6 @@ class TestCustomerCardAndActions(SharedCase):
             frappe.db.get_value("HD Customer", hd.name, "customer_type"), "Individual"
         )
 
-    def test_with_the_setting_off_the_new_path_does_nothing_and_refuses(self):
-        hd = self.hd_customer()
-        with (
-            patch.dict(frappe.conf, {"nxerp_shared_read": 0}),
-            patch.object(read_client.requests, "get") as get,
-            patch.object(command_client.requests, "post") as post,
-        ):
-            self.assertEqual(api.get_customer_card(hd.name), {"enabled": False})
-            with self.assertRaises(frappe.ValidationError):
-                api.update_customer(hd.name, {"territory": "North"})
-        get.assert_not_called()
-        post.assert_not_called()
-
     def test_an_update_goes_through_the_command_api_as_the_agent_and_a_retry_reuses_the_key(
         self,
     ):
@@ -715,18 +699,6 @@ class TestCustomerCardAndActions(SharedCase):
             )
         self.assertNotIn("Customer", seen)
         self.assertIn("HD Customer", seen)
-        # a path that would have created one now refuses with a clear message
-        doc = frappe.get_doc(
-            {
-                "doctype": "HD Customer",
-                "customer_name": f"NXT Refuse {frappe.generate_hash(length=6)}",
-            }
-        )
-        with self.assertRaises(frappe.ValidationError) as caught:
-            doc.create_customer_in_erpnext()
-        self.assertIn("Ask NXERP", str(caught.exception))
-        with self.assertRaises(frappe.ValidationError):
-            refuse_customer_write()
 
     def test_the_shared_package_never_names_an_erpnext_doctype_or_the_database(self):
         folder = Path(inspect.getfile(api)).parent
@@ -748,22 +720,6 @@ class TestCustomerCardAndActions(SharedCase):
 
 
 class TestSwitchAndPatch(SharedCase):
-    def test_should_sync_is_false_when_the_setting_is_on_and_unchanged_when_off(self):
-        with (
-            patch.object(frappe.db, "get_single_value", return_value=1),
-            patch.object(
-                frappe,
-                "get_installed_apps",
-                return_value=["frappe", "erpnext", "helpdesk"],
-            ),
-        ):
-            self.assertFalse(should_sync(), "on: the mirror hooks do nothing")
-            with patch.dict(frappe.conf, {"nxerp_shared_read": 0}):
-                self.assertTrue(should_sync(), "off: exactly today's rule")
-            with patch.dict(frappe.conf, {}, clear=False):
-                frappe.conf.pop("nxerp_shared_read", None)
-                self.assertTrue(should_sync(), "unset: exactly today's rule")
-
     def test_the_rename_patch_is_idempotent_and_keeps_values(self):
         from helpdesk.patches import (
             rename_erpnext_customer_to_customer_ref_id as patch_module,
@@ -785,7 +741,6 @@ class TestSwitchAndPatch(SharedCase):
                 "customer_name": f"NXT Patch {frappe.generate_hash(length=6)}",
             }
         )
-        hd.flags.ignore_erpnext_sync = True
         hd.insert(ignore_permissions=True)
         self.addCleanup(
             frappe.delete_doc,

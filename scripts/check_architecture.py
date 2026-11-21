@@ -98,20 +98,8 @@ DOCTYPE_CALLS = {
 }
 
 # Exact files that still reach ERPNext today (the old integration). Phase 8 work package 8D deletes them; nothing else is exempt.
-LEGACY_ALLOW = {
-	"apps/helpdesk/helpdesk/integrations/erpnext/api.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/customer.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/doc_share.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/mirror_sync.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/user_permission.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/utils.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/test_utils.py",
-	"apps/helpdesk/helpdesk/integrations/erpnext/test_erpnext_integration.py",
-	"apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/hd_customer.py",
-	"apps/helpdesk/helpdesk/helpdesk/doctype/hd_customer/test_hd_customer.py",
-	# an old one-off patch that reads ERPNext customers to set a default type; it has already run on every existing site
-	"apps/helpdesk/helpdesk/patches/set_default_customer_type.py",
-}
+# Phase 8D removed the old in-process Helpdesk to ERPNext sync: nothing is exempt any more.
+LEGACY_ALLOW: set[str] = set()
 
 
 def platform_root(root: Path) -> Path:

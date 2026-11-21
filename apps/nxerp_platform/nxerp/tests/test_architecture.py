@@ -105,7 +105,9 @@ class TestArchitectureRules(unittest.TestCase):
 	def test_the_cli_passes_on_the_repository_and_says_what_it_skipped(self):
 		code, output = self.run_cli("--root", str(REPO))
 		self.assertEqual(code, 0, output)
-		self.assertTrue(output.strip().splitlines()[-1].startswith("OK:"))  # R5 may print WARN lines (undecidable DocType names) first
+		self.assertTrue(
+			output.strip().splitlines()[-1].startswith("OK:")
+		)  # R5 may print WARN lines (undecidable DocType names) first
 		# without --app-path the other-app rules are verified only for apps found under apps/ (none in the older layout)
 		self.assertTrue("SKIPPED" in output or "checked other apps" in output)
 
@@ -343,10 +345,11 @@ class TestForeignDoctypeRule(unittest.TestCase):
 		other = "helpdesk/helpdesk/api_copy.py"
 		errors, _ = self.scan(source, rel=other, allow={path})
 		self.assertEqual(len(errors), 1, "any other file with the same content is not")
-		self.assertTrue(
-			all(isinstance(p, str) and p.startswith("apps/helpdesk/") for p in self.checker.LEGACY_ALLOW)
+
+	def test_the_legacy_allow_list_is_empty_after_phase_8d(self):
+		self.assertEqual(
+			set(self.checker.LEGACY_ALLOW), set(), "nothing is exempt: Helpdesk no longer reaches ERPNext"
 		)
-		self.assertNotIn("apps/helpdesk/helpdesk/integrations/shared", " ".join(self.checker.LEGACY_ALLOW))
 
 	def test_the_check_fails_the_run_through_the_cli_and_names_the_line(self):
 		write(

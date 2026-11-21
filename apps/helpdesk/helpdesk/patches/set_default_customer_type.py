@@ -1,53 +1,13 @@
 import frappe
 
-from helpdesk.integrations.erpnext.utils import should_sync
-
 
 def execute():
-    """Backfill customer_type for existing customers created before the field existed."""
-    if should_sync():
-        sync_customer_type_from_erpnext()
-    else:
-        set_default_customer_type()
+    """Backfill customer_type for existing customers created before the field existed.
 
-
-def sync_customer_type_from_erpnext():
-    """Copy customer_type from each linked ERPNext Customer onto its HD Customer."""
-    linked_customers = frappe.get_all(
-        "HD Customer",
-        filters={
-            "customer_type": ["is", "not set"],
-            "customer_ref_id": ["is", "set"],
-        },
-        fields=["name", "customer_ref_id"],
-    )
-    if not linked_customers:
-        return
-
-    erpnext_names = list({customer.customer_ref_id for customer in linked_customers})
-    customer_types = dict(
-        frappe.get_all(
-            "Customer",
-            filters={"name": ["in", erpnext_names]},
-            fields=["name", "customer_type"],
-            as_list=True,
-        )
-    )
-
-    hd_names_by_type: dict[str, list[str]] = {}
-    for customer in linked_customers:
-        customer_type = customer_types.get(customer.customer_ref_id)
-        if customer_type:
-            hd_names_by_type.setdefault(customer_type, []).append(customer.name)
-
-    for customer_type, hd_names in hd_names_by_type.items():
-        frappe.db.set_value(
-            "HD Customer",
-            {"name": ["in", hd_names]},
-            "customer_type",
-            customer_type,
-            update_modified=False,
-        )
+    Phase 8D: the branch that copied the type from a linked ERPNext Customer is gone with the in-process sync. The patch has already run on
+    every existing site, and a new site starts with the default.
+    """
+    set_default_customer_type()
 
 
 def set_default_customer_type():

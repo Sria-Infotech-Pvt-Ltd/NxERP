@@ -1,9 +1,9 @@
 <template>
-  <!-- Customer card (NXERP data through the shared Read API). Shown only when the site setting nxerp_shared_read is on.
+  <!-- Customer card (NXERP data through the shared Read API). Shown when the ticket's customer is linked to an NXERP customer.
        A Read API failure never breaks the ticket: it shows a banner and the last known details.
        Changes go to NXERP through its command API; the shared copy catches up within a minute or two. -->
   <div
-    v-if="card.data?.enabled && card.data?.linked"
+    v-if="card.data?.linked"
     class="flex flex-col gap-2"
     data-test="customer-card"
   >
