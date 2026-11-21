@@ -1,0 +1,1 @@
+{"sources": [{"app_key": "erpnext", "base_url": "http://erp-backend:8000", "key_file": "/run/nxerp-shared/feed-erp.key", "host_header": "erp.example.test"}]}
