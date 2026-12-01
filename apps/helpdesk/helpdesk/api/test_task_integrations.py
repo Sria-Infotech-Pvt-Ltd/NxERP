@@ -8,11 +8,17 @@ import frappe
 import requests
 from frappe.tests.utils import FrappeTestCase
 
+from helpdesk.api.doc import get_list_data
 from helpdesk.api.task import (
+    assign_task,
     create_task,
     get_hrms_employee,
     get_hrms_employees,
+    get_pbt_project_milestones,
     get_pbt_projects,
+    get_pbt_project_resources,
+    get_tasks,
+    update_task_fields,
 )
 from helpdesk.integrations.external import hrms, pbt
 from helpdesk.integrations.external.client import ExternalAPIError
@@ -26,8 +32,11 @@ from helpdesk.test_utils import (
     make_task_freelancer,
     make_task_project,
     mock_external_api,
+    pbt_external_page,
+    pbt_milestone,
     pbt_page,
     pbt_project,
+    pbt_resource,
 )
 
 AGENT = "ext-agent@example.com"
@@ -72,6 +81,25 @@ def both(pbt_results, employee):
     return handler
 
 
+def pbt_task_contract(projects=None, milestones=None, resources=None):
+    def handler(url, params, headers):
+        if url.endswith("/api/v1/projects/"):
+            return pbt_page(projects if projects is not None else [pbt_project("P-1")])
+        if "/milestones/" in url:
+            return pbt_external_page(
+                milestones if milestones is not None else [pbt_milestone()],
+                project_id="P-1",
+            )
+        if "/resources/" in url:
+            return pbt_external_page(
+                resources if resources is not None else [pbt_resource()],
+                project_id="P-1",
+            )
+        raise AssertionError(f"Unexpected PBT URL: {url}")
+
+    return handler
+
+
 class TestPBTClient(FrappeTestCase):
     def test_follows_every_page(self):
         pages = {
@@ -97,6 +125,11 @@ class TestPBTClient(FrappeTestCase):
             pbt.get_all_projects(search="portal", status="uat", client_id="C-9")
         params = calls[0][1]
         self.assertEqual((params["search"], params["status"], params["client_id"]), ("portal", "uat", "C-9"))
+
+    def test_comma_separated_project_statuses_are_validated_and_sent(self):
+        with mock_external_api(pbt_only([])) as calls:
+            pbt.get_all_projects(status="development, uat,development")
+        self.assertEqual(calls[0][1]["status"], "development,uat")
 
     def test_unknown_status_is_rejected_without_a_request(self):
         with mock_external_api(pbt_only()) as calls:
@@ -217,6 +250,90 @@ class TestPBTClient(FrappeTestCase):
         with mock_external_api(pbt_only(), config=config):
             with self.assertRaises(ExternalAPIError):
                 pbt.get_all_projects()
+
+    def test_milestones_follow_every_page_and_validate_status_filters(self):
+        pages = {
+            1: pbt_external_page([pbt_milestone(101)], page=1, total_pages=2),
+            2: pbt_external_page([pbt_milestone(102, "M2 - Build")], page=2, total_pages=2),
+        }
+        with mock_external_api(lambda url, params, headers: pages[params["page"]]) as calls:
+            milestones = pbt.get_all_project_milestones("P-1", status="in_progress, completed")
+        self.assertEqual([row["milestone_id"] for row in milestones], ["101", "102"])
+        self.assertTrue(all(call[0].endswith("/api/v1/projects/P-1/milestones/") for call in calls))
+        self.assertEqual(calls[0][1]["status"], "in_progress,completed")
+        self.assertEqual(milestones[0]["project_id"], "P-1")
+
+    def test_milestone_lookup_is_exact_and_ids_cannot_change_the_path(self):
+        with mock_external_api(
+            lambda *a: pbt_external_page([pbt_milestone(101), pbt_milestone(110)])
+        ):
+            self.assertIsNone(pbt.get_project_milestone("P-1", "10"))
+            self.assertEqual(pbt.get_project_milestone("P-1", "101")["milestone_name"], "M1 - Discovery")
+        for project_id, milestone_id in (("../x", "101"), ("P-1", "1/2")):
+            with self.subTest(project_id=project_id, milestone_id=milestone_id):
+                with mock_external_api(lambda *a: pbt_external_page([])) as calls:
+                    with self.assertRaises(ExternalAPIError):
+                        pbt.get_project_milestone(project_id, milestone_id)
+                self.assertEqual(calls, [])
+
+    def test_project_scoped_responses_must_match_the_requested_project(self):
+        for endpoint in (
+            lambda: pbt.get_project_milestones_page("P-1"),
+            lambda: pbt.get_project_resources_page("P-1"),
+        ):
+            with self.subTest(endpoint=endpoint):
+                with mock_external_api(
+                    lambda *a: pbt_external_page([], project_id="P-2")
+                ):
+                    with self.assertRaises(ExternalAPIError):
+                        endpoint()
+
+    def test_resources_include_all_four_types_and_default_to_active(self):
+        rows = [
+            pbt_resource(501, "employee"),
+            pbt_resource(502, "freelancer", "FRL-0001", "Sample Freelancer"),
+            pbt_resource(503, "vendor", "VR-2026-000001", "Sample Vendor"),
+            pbt_resource(504, "external", None, "Sample Contractor", milestone_id=None, milestone_name=None),
+        ]
+        with mock_external_api(lambda *a: pbt_external_page(rows)) as calls:
+            resources = pbt.get_all_project_resources("P-1")
+        self.assertEqual({row["resource_type"] for row in resources}, set(pbt.RESOURCE_TYPES))
+        self.assertEqual(calls[0][1]["status"], "active")
+        self.assertNotIn("resource_type", calls[0][1])
+        self.assertIsNone(resources[-1]["resource_code"])
+        self.assertIsNone(resources[-1]["milestone_id"])
+
+    def test_resources_follow_every_page(self):
+        pages = {
+            1: pbt_external_page([pbt_resource(501)], page=1, total_pages=2),
+            2: pbt_external_page([pbt_resource(502, "vendor", "VR-2")], page=2, total_pages=2),
+        }
+        with mock_external_api(lambda url, params, headers: pages[params["page"]]) as calls:
+            resources = pbt.get_all_project_resources("P-1")
+        self.assertEqual([row["assignment_id"] for row in resources], ["501", "502"])
+        self.assertEqual([call[1]["page"] for call in calls], [1, 2])
+
+    def test_resource_filters_and_assignment_lookup(self):
+        def handler(url, params, headers):
+            self.assertEqual(url, "http://pbt.invalid/api/v1/projects/P-1/resources/")
+            return pbt_external_page([pbt_resource(501), pbt_resource(510)])
+
+        with mock_external_api(handler) as calls:
+            resource = pbt.get_project_resource("P-1", "501")
+        self.assertEqual(resource["resource_name"], "Sample Employee")
+        self.assertEqual(calls[0][1]["status"], "active")
+        with mock_external_api(lambda *a: pbt_external_page([pbt_resource(501)])) as calls:
+            pbt.get_project_resources_page("P-1", milestone_id="101", resource_type="employee")
+        self.assertEqual(calls[0][1]["milestone_id"], "101")
+        self.assertEqual(calls[0][1]["resource_type"], "employee")
+
+    def test_invalid_resource_type_and_status_are_rejected_without_a_request(self):
+        with mock_external_api(lambda *a: pbt_external_page([])) as calls:
+            with self.assertRaises(ExternalAPIError):
+                pbt.get_all_project_resources("P-1", resource_type="employee,vendor")
+            with self.assertRaises(ExternalAPIError):
+                pbt.get_all_project_resources("P-1", status="active,unknown")
+        self.assertEqual(calls, [])
 
 
 class TestHRMSClient(FrappeTestCase):
@@ -348,6 +465,29 @@ class TestTaskExternalReferences(FrappeTestCase):
         with mock_external_api(pbt_only()):
             self.assertEqual(get_pbt_projects(search="x")[0]["project_id"], "P-1")
 
+    def test_pbt_milestone_and_resource_proxies(self):
+        rows = [
+            pbt_resource(501),
+            pbt_resource(502, "vendor", "VR-2", milestone_id=None, milestone_name=None),
+            pbt_resource(503, "employee", "A-503", milestone_id=102, milestone_name="M2"),
+        ]
+        with mock_external_api(pbt_task_contract(resources=rows)):
+            milestones = get_pbt_project_milestones("P-1", status="in_progress")
+            resources = get_pbt_project_resources("P-1", milestone_id="101")
+        self.assertEqual(milestones[0]["milestone_name"], "M1 - Discovery")
+        self.assertEqual([resource["assignment_id"] for resource in resources], ["501", "502"])
+        self.assertEqual(resources[0]["resource_type"], "employee")
+
+    def test_pbt_proxy_access_is_agent_only(self):
+        for endpoint in (get_pbt_project_milestones, get_pbt_project_resources):
+            frappe.set_user(PLAIN)
+            with self.subTest(endpoint=endpoint.__name__):
+                with mock_external_api(pbt_task_contract()) as calls:
+                    with self.assertRaises(frappe.PermissionError):
+                        endpoint("P-1")
+                self.assertEqual(calls, [])
+        frappe.set_user(AGENT)
+
     def test_proxy_detail_and_not_found(self):
         with mock_external_api(hrms_only(detail=hrms_employee("E-1", email=MAPPED))):
             self.assertEqual(get_hrms_employee("E-1")["user"], MAPPED)
@@ -411,6 +551,145 @@ class TestTaskExternalReferences(FrappeTestCase):
             tuple(saved.values()),
             ("P-9", "Billing Portal", "uat", "E-1", "Mapped Person", "Engineering", "Developer", MAPPED, None),
         )
+
+    def test_pbt_resource_assignment_persists_only_server_verified_values(self):
+        row = pbt_resource(501, "employee", "AIRA-1004", "Asha Employee")
+        with mock_external_api(pbt_task_contract(resources=[row])):
+            task = make_task(
+                "PBT task",
+                pbt_project_id="P-1",
+                assignee_type="PBT Resource",
+                assignment_id="501",
+                milestone_id="101",
+                milestone_name="Spoofed milestone",
+                resource_type="vendor",
+                resource_code="spoofed",
+                resource_name="Spoofed resource",
+            )
+        saved = frappe.db.get_value(
+            "HD Task",
+            task.name,
+            [
+                "pbt_project_id",
+                "milestone_id",
+                "milestone_name",
+                "assignment_id",
+                "resource_type",
+                "resource_code",
+                "resource_name",
+                "assignee_type",
+                "assigned_to",
+            ],
+            as_dict=True,
+        )
+        self.assertEqual(
+            tuple(saved.values()),
+            ("P-1", "101", "M1 - Discovery", "501", "employee", "AIRA-1004", "Asha Employee", "PBT Resource", None),
+        )
+
+    def test_pbt_resource_can_be_assigned_through_the_task_api(self):
+        with mock_external_api(pbt_task_contract()):
+            task = make_task("Unassigned PBT task", pbt_project_id="P-1")
+        with mock_external_api(pbt_task_contract()):
+            result = assign_task(task.name, "PBT Resource", assignment_id="501")
+        self.assertEqual(
+            (result["assignment_id"], result["resource_type"], result["resource_name"]),
+            ("501", "employee", "Sample Employee"),
+        )
+        self.assertIsNone(result["assigned_to"])
+
+    def test_pbt_external_resource_without_code_is_not_a_frappe_user(self):
+        row = pbt_resource(
+            504,
+            "external",
+            None,
+            "Sample Contractor",
+            milestone_id=None,
+            milestone_name=None,
+        )
+        with mock_external_api(pbt_task_contract(resources=[row])):
+            task = make_task(
+                "External resource task",
+                pbt_project_id="P-1",
+                assignee_type="PBT Resource",
+                assignment_id="504",
+            )
+        self.assertEqual((task.resource_type, task.resource_code, task.resource_name), ("external", None, "Sample Contractor"))
+        self.assertIsNone(task.assigned_to)
+        self.assertIsNone(task.milestone_id)
+
+    def test_task_list_filters_by_pbt_project_and_exposes_the_pbt_contract(self):
+        with mock_external_api(pbt_task_contract(projects=[pbt_project("P-1")])):
+            first = make_task("PBT one", pbt_project_id="P-1")
+        with mock_external_api(pbt_task_contract(projects=[pbt_project("P-2")])):
+            make_task("PBT two", pbt_project_id="P-2")
+        rows = get_tasks(filters={"pbt_project_id": "P-1"}, view="all")["data"]
+        self.assertEqual([row.name for row in rows], [first.name])
+        for field in (
+            "milestone_id",
+            "milestone_name",
+            "assignment_id",
+            "resource_type",
+            "resource_code",
+            "resource_name",
+        ):
+            self.assertIn(field, rows[0])
+
+    def test_generic_task_list_includes_pbt_assignee_display_fields(self):
+        with mock_external_api(pbt_task_contract()):
+            make_task(
+                "Visible PBT assignment",
+                pbt_project_id="P-1",
+                assignee_type="PBT Resource",
+                assignment_id="501",
+            )
+        rows = get_list_data("HD Task", is_default=True)["data"]
+        row = next(item for item in rows if item["subject"] == "Visible PBT assignment")
+        self.assertEqual((row["resource_name"], row["resource_type"]), ("Sample Employee", "employee"))
+
+    def test_pbt_assignment_must_belong_to_project_and_selected_milestone(self):
+        with mock_external_api(pbt_task_contract(resources=[pbt_resource(502)])):
+            with self.assertRaises(frappe.ValidationError):
+                make_task(
+                    "Missing assignment",
+                    pbt_project_id="P-1",
+                    assignee_type="PBT Resource",
+                )
+            with self.assertRaises(frappe.ValidationError):
+                make_task(
+                    "Unknown assignment",
+                    pbt_project_id="P-1",
+                    assignee_type="PBT Resource",
+                    assignment_id="501",
+                )
+            with self.assertRaises(frappe.ValidationError):
+                make_task(
+                    "Wrong milestone",
+                    pbt_project_id="P-1",
+                    assignee_type="PBT Resource",
+                    assignment_id="502",
+                    milestone_id="102",
+                )
+
+    def test_pbt_milestone_change_clears_assignment_but_keeps_task_editable(self):
+        milestones = [pbt_milestone(101), pbt_milestone(102, "M2 - Build")]
+        with mock_external_api(pbt_task_contract(milestones=milestones)):
+            task = make_task(
+                "PBT task",
+                pbt_project_id="P-1",
+                assignee_type="PBT Resource",
+                assignment_id="501",
+            )
+        with mock_external_api(pbt_task_contract(milestones=milestones)):
+            result = update_task_fields(
+                task.name, {"milestone_id": "102", "milestone": ""}
+            )
+        self.assertEqual((result["milestone_id"], result["assignment_id"]), ("102", None))
+        with mock_external_api(lambda *a: FakeResponse({}, 500)) as calls:
+            task = frappe.get_doc("HD Task", task.name)
+            task.priority = "High"
+            task.save(ignore_permissions=True)
+        self.assertEqual(calls, [])
 
     def test_description_persists_and_script_is_stripped(self):
         with mock_external_api(pbt_only([])):
@@ -522,6 +801,12 @@ class TestTaskExternalReferences(FrappeTestCase):
             "pbt_project_id",
             "pbt_project_name",
             "pbt_project_status",
+            "milestone_id",
+            "milestone_name",
+            "assignment_id",
+            "resource_type",
+            "resource_code",
+            "resource_name",
             "hrms_employee_id",
             "hrms_employee_name",
             "hrms_department",

@@ -20,7 +20,15 @@
           :message="__('Could not load the form options: {0}', [loadError])"
         />
         <ErrorMessage v-if="projectsError" :message="projectsError" />
-        <ErrorMessage v-if="employeesError" :message="employeesError" />
+        <ErrorMessage
+          v-if="pbtProjectId && pbtMilestoneError"
+          :message="pbtMilestoneError"
+        />
+        <ErrorMessage
+          v-if="pbtProjectId && pbtResourceError"
+          :message="pbtResourceError"
+        />
+        <ErrorMessage v-if="!pbtProjectId && employeesError" :message="employeesError" />
         <p v-if="projectLabel" class="-mt-3 text-p-sm text-ink-gray-5">
           {{ __("New task in {0}", [projectLabel]) }}
         </p>
@@ -55,56 +63,80 @@
             "
           />
           <FormControl
-            v-model="form.milestone"
+            v-model="milestoneChoice"
             class="col-span-2"
             type="select"
             :label="__('Milestone')"
             :options="milestoneOptions"
-            :disabled="options.loading || !!pbtProjectId"
+            :disabled="options.loading || pbtMilestones.loading"
             :description="milestoneHint"
           />
 
-          <div class="col-span-2 flex items-center justify-between gap-3">
-            <span class="text-base text-ink-gray-5">{{ __("Assign to") }}</span>
-            <TabButtons v-model="form.assignee_type" :options="assigneeTypes" />
-          </div>
-          <!-- Searchable by name or employee id: the HRMS list is too long for a plain select.
-               Filtered here, not by the combobox, because its own filter only matches the label. -->
-          <Combobox
-            v-if="form.assignee_type === 'Employee'"
-            v-model="employeeChoice"
-            v-model:query="employeeQuery"
-            class="col-span-2"
-            :label="__('Select Employee')"
-            :options="filteredEmployeeOptions"
-            :filterable="false"
-            :placeholder="__('Search employee by name or ID')"
-            :loading="employees.loading"
-            :empty-text="employeeEmptyText"
-            :description="employeeHint"
-          />
-          <p
-            v-if="form.assignee_type === 'Employee' && errors.employee"
-            class="col-span-2 -mt-3 text-p-sm text-ink-red-4"
-          >
-            {{ errors.employee }}
-          </p>
-          <FormControl
-            v-else
-            v-model="form.freelancer"
-            class="col-span-2"
-            type="select"
-            :label="__('Select Freelancer')"
-            :placeholder="__('Select freelancer')"
-            :options="freelancerOptions"
-            :disabled="options.loading"
-            :error="errors.freelancer"
-            :description="
-              !options.loading && !options.data?.freelancers?.length
-                ? __('No freelancers exist yet')
-                : ''
-            "
-          />
+          <template v-if="pbtProjectId">
+            <div class="col-span-2 text-base text-ink-gray-5">
+              {{ __("Assign to PBT resource") }}
+            </div>
+            <Combobox
+              v-model="pbtAssignmentChoice"
+              class="col-span-2"
+              :label="__('Select PBT resource')"
+              :options="pbtResourceOptions"
+              :placeholder="__('Select employee, freelancer, vendor, or external resource')"
+              :loading="pbtResources.loading"
+              :disabled="pbtResources.loading"
+              :empty-text="__('No active PBT resources available')"
+              :description="__('PBT resources are recorded by name and do not receive Help Desk notifications')"
+            />
+            <p
+              v-if="errors.assignment_id"
+              class="col-span-2 -mt-3 text-p-sm text-ink-red-4"
+            >
+              {{ errors.assignment_id }}
+            </p>
+          </template>
+          <template v-else>
+            <div class="col-span-2 flex items-center justify-between gap-3">
+              <span class="text-base text-ink-gray-5">{{ __("Assign to") }}</span>
+              <TabButtons v-model="form.assignee_type" :options="assigneeTypes" />
+            </div>
+            <!-- Searchable by name or employee id: the HRMS list is too long for a plain select.
+                 Filtered here, not by the combobox, because its own filter only matches the label. -->
+            <Combobox
+              v-if="form.assignee_type === 'Employee'"
+              v-model="employeeChoice"
+              v-model:query="employeeQuery"
+              class="col-span-2"
+              :label="__('Select Employee')"
+              :options="filteredEmployeeOptions"
+              :filterable="false"
+              :placeholder="__('Search employee by name or ID')"
+              :loading="employees.loading"
+              :empty-text="employeeEmptyText"
+              :description="employeeHint"
+            />
+            <p
+              v-if="form.assignee_type === 'Employee' && errors.employee"
+              class="col-span-2 -mt-3 text-p-sm text-ink-red-4"
+            >
+              {{ errors.employee }}
+            </p>
+            <FormControl
+              v-else
+              v-model="form.freelancer"
+              class="col-span-2"
+              type="select"
+              :label="__('Select Freelancer')"
+              :placeholder="__('Select freelancer')"
+              :options="freelancerOptions"
+              :disabled="options.loading"
+              :error="errors.freelancer"
+              :description="
+                !options.loading && !options.data?.freelancers?.length
+                  ? __('No freelancers exist yet')
+                  : ''
+              "
+            />
+          </template>
 
           <FormControl
             v-model="form.status"
@@ -179,7 +211,7 @@ const open = defineModel<boolean>({ default: false });
 const router = useRouter();
 const route = useRoute();
 
-// Projects come from PBT (server-side proxy). Local projects stay selectable because only they have milestones.
+// PBT and local projects stay separate; each uses its own milestone and assignee source.
 const projects = createResource({
   url: "helpdesk.api.task.get_pbt_projects",
   method: "GET",
@@ -196,7 +228,17 @@ const employees = createResource({
   method: "GET",
   auto: false,
 });
-// Milestones follow a local project and freelancers are local, so they are refetched on change.
+const pbtMilestones = createResource({
+  url: "helpdesk.api.task.get_pbt_project_milestones",
+  method: "GET",
+  auto: false,
+});
+const pbtResources = createResource({
+  url: "helpdesk.api.task.get_pbt_project_resources",
+  method: "GET",
+  auto: false,
+});
+// Local milestones and freelancers follow a local project.
 const options = createResource({
   url: "helpdesk.api.task.get_task_form_options",
   method: "GET",
@@ -212,7 +254,9 @@ const blank = () => ({
   subject: "",
   project: "", // "pbt:<project_id>" or "local:<HD Task Project name>"
   milestone: "",
-  assignee_type: "Employee" as "Employee" | "Freelancer",
+  milestone_id: "",
+  assignment_id: "",
+  assignee_type: "Employee" as "Employee" | "Freelancer" | "PBT Resource",
   employee: "", // HRMS employee id, not a Frappe user id
   freelancer: "",
   status: "Planned",
@@ -231,6 +275,30 @@ const pbtProjectId = computed(() =>
 const localProject = computed(() =>
   form.project.startsWith("local:") ? form.project.slice(6) : ""
 );
+const milestoneChoice = computed({
+  get: () =>
+    pbtProjectId.value
+      ? form.milestone_id
+        ? `pbt:${form.milestone_id}`
+        : ""
+      : form.milestone,
+  set: (value: string | null) => {
+    if (pbtProjectId.value) {
+      form.milestone_id = value?.startsWith("pbt:") ? value.slice(4) : "";
+      form.milestone = "";
+    } else {
+      form.milestone = value || "";
+      form.milestone_id = "";
+    }
+    form.assignment_id = "";
+  },
+});
+const pbtAssignmentChoice = computed({
+  get: () => (form.assignment_id ? `pbt:${form.assignment_id}` : ""),
+  set: (value: string | null) => {
+    form.assignment_id = value?.startsWith("pbt:") ? value.slice(4) : "";
+  },
+});
 const projectOptions = computed(() => [
   ...(projects.data || []).map((p) => ({
     label: p.project_name,
@@ -247,15 +315,19 @@ const projectLabel = computed(
 const milestoneOptions = computed(() =>
   withBlank(
     __("No milestone"),
-    (options.data?.milestones || []).map((m) => ({
-      label: m.milestone_name,
-      value: m.name,
-    }))
+    pbtProjectId.value
+      ? ((pbtMilestones.data || []) as { milestone_id: string; milestone_name: string }[]).map(
+          (m) => ({ label: m.milestone_name, value: `pbt:${m.milestone_id}` })
+        )
+      : (options.data?.milestones || []).map((m) => ({
+          label: m.milestone_name,
+          value: m.name,
+        }))
   )
 );
 const milestoneHint = computed(() => {
-  if (pbtProjectId.value)
-    return __("Milestones are not available for PBT projects yet");
+  if (pbtProjectId.value && !pbtMilestones.loading && !pbtMilestones.data?.length)
+    return __("This PBT project has no active milestones");
   if (
     localProject.value &&
     !options.loading &&
@@ -263,6 +335,28 @@ const milestoneHint = computed(() => {
   )
     return __("This project has no milestones yet");
   return "";
+});
+const pbtResourceOptions = computed(() =>
+  ((pbtResources.data || []) as {
+    assignment_id: string;
+    resource_type: string;
+    resource_code: string | null;
+    resource_name: string;
+    milestone_name: string | null;
+  }[]).map((resource) => ({
+    label: `${resource.resource_name} · ${__(resource.resource_type)} · ${
+      resource.resource_code || __("No code")
+    } · ${resource.milestone_name || __("Project-wide")} (#${resource.assignment_id})`,
+    value: `pbt:${resource.assignment_id}`,
+  }))
+);
+const pbtMilestoneError = computed(() => {
+  const e = errorText(pbtMilestones);
+  return e ? __("Could not load PBT milestones: {0}", [e]) : "";
+});
+const pbtResourceError = computed(() => {
+  const e = errorText(pbtResources);
+  return e ? __("Could not load PBT resources: {0}", [e]) : "";
 });
 
 const hrmsEmployees = computed<
@@ -319,6 +413,12 @@ const freelancerOptions = computed(() => [
   })),
 ]);
 const assigneeLabel = computed(() => {
+  if (form.assignee_type === "PBT Resource")
+    return (
+      (pbtResources.data || []).find(
+        (resource) => String(resource.assignment_id) === form.assignment_id
+      )?.resource_name || ""
+    );
   if (form.assignee_type === "Freelancer")
     return (
       (options.data?.freelancers || []).find((f) => f.name === form.freelancer)
@@ -347,6 +447,11 @@ function hint(loading: boolean, rows: unknown[], emptyText: string) {
 }
 
 function loadOptions() {
+  if (pbtProjectId.value) {
+    pbtMilestones.fetch({ project_id: pbtProjectId.value });
+    return;
+  }
+  employees.fetch();
   return options.fetch(localProject.value ? { project: localProject.value } : {});
 }
 
@@ -357,6 +462,7 @@ const clearError = (key: string) => () => delete errors[key];
 watch(() => form.subject, clearError("subject"));
 watch(() => form.employee, clearError("employee"));
 watch(() => form.freelancer, clearError("freelancer"));
+watch(() => form.assignment_id, clearError("assignment_id"));
 watch(() => form.blocked_reason, clearError("blocked_reason"));
 watch(() => form.assignee_type, () => {
   delete errors.employee;
@@ -371,8 +477,26 @@ watch(
   () => form.project,
   () => {
     if (restoring) restoring = false;
-    else form.milestone = "";
+    else {
+      form.milestone = "";
+      form.milestone_id = "";
+      form.assignment_id = "";
+      form.employee = "";
+      form.freelancer = "";
+      form.assignee_type = pbtProjectId.value ? "PBT Resource" : "Employee";
+    }
     loadOptions();
+  }
+);
+
+watch(
+  [pbtProjectId, () => form.milestone_id],
+  ([projectId, milestoneId]) => {
+    if (projectId)
+      pbtResources.fetch({
+        project_id: projectId,
+        milestone_id: milestoneId || undefined,
+      });
   }
 );
 
@@ -382,7 +506,6 @@ watch(
     if (!isOpen) return;
     projects.fetch();
     localProjects.fetch();
-    employees.fetch();
     const draft = taskDraft.reopen ? taskDraft.value : null;
     if (draft) {
       // Back from the description page: put everything the user entered back.
@@ -390,6 +513,8 @@ watch(
       Object.assign(form, {
         subject: draft.subject,
         milestone: draft.milestone,
+        milestone_id: draft.milestone_id,
+        assignment_id: draft.assignment_id,
         assignee_type: draft.assignee_type,
         employee: draft.hrms_employee_id,
         freelancer: draft.freelancer,
@@ -421,6 +546,8 @@ function validate() {
     errors.freelancer = __("Select a freelancer");
   if (form.assignee_type === "Employee" && !form.employee)
     errors.employee = __("Select an employee");
+  if (form.assignee_type === "PBT Resource" && !form.assignment_id)
+    errors.assignment_id = __("Select an active PBT resource");
   if (form.status === "Blocked" && !form.blocked_reason.trim())
     errors.blocked_reason = __("Blocked reason is required");
   if (form.start_date && form.due_date && form.due_date < form.start_date)
@@ -437,6 +564,8 @@ function save() {
     subject: form.subject.trim(),
     project: form.project,
     milestone: form.milestone,
+    milestone_id: pbtProjectId.value ? form.milestone_id : "",
+    assignment_id: pbtProjectId.value ? form.assignment_id : "",
     assignee_type: form.assignee_type,
     hrms_employee_id: form.assignee_type === "Employee" ? form.employee : "",
     freelancer: form.assignee_type === "Freelancer" ? form.freelancer : "",
@@ -448,8 +577,7 @@ function save() {
     description: previous?.description ?? "",
     projectLabel: projectLabel.value || "",
     milestoneLabel:
-      milestoneOptions.value.find((m) => m.value === form.milestone)?.label ||
-      "",
+      milestoneOptions.value.find((m) => m.value === milestoneChoice.value)?.label || "",
     requestId: previous?.requestId ?? newRequestId(),
   };
   taskDraft.reopen = false;

@@ -120,8 +120,8 @@ def get_list_data(
         for field in SLA_ROW_FIELDS:
             rows.append(field) if field not in rows else rows
     if doctype == "HD Task":
-        # the Assigned To cell shows the freelancer for freelancer tasks, and no saved view lists these
-        for field in ("assignee_type", "freelancer"):
+        # The Assigned To cell shows external assignees; no saved view lists these fields.
+        for field in ("assignee_type", "freelancer", "resource_type", "resource_name"):
             rows.append(field) if field not in rows else rows
     data = (
         frappe.get_list(

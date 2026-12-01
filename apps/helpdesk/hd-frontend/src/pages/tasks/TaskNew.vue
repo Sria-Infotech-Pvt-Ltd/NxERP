@@ -120,6 +120,8 @@ if (!taskDraft.value)
     subject: "",
     project: "",
     milestone: "",
+    milestone_id: "",
+    assignment_id: "",
     assignee_type: "Employee",
     hrms_employee_id: "",
     freelancer: "",
@@ -136,7 +138,12 @@ if (!taskDraft.value)
 const draft = computed(() => taskDraft.value!);
 
 const isAssigned = computed(
-  () => !!(draft.value.hrms_employee_id || draft.value.freelancer)
+  () =>
+    !!(
+      draft.value.hrms_employee_id ||
+      draft.value.freelancer ||
+      draft.value.assignment_id
+    )
 );
 const attachments = ref<File[]>([]);
 const showDialog = ref(false);
@@ -167,7 +174,7 @@ async function submit() {
   error.value = "";
   const [kind, id = ""] = current.project.split(/:(.*)/s);
   try {
-    // The server re-reads the project from PBT and applies the default assignee.
+    // The server re-reads PBT projects, milestones, and assignment details.
     // Sent with the draft's request id, so a retry returns the task already created.
     const doc = (await call("helpdesk.api.task.create_task", {
       request_id: current.requestId,
@@ -177,7 +184,9 @@ async function submit() {
         project: kind === "local" ? id : null,
         pbt_project_id: kind === "pbt" ? id : null,
         milestone: current.milestone || null,
+        milestone_id: current.milestone_id || null,
         assignee_type: current.assignee_type,
+        assignment_id: current.assignment_id || null,
         hrms_employee_id:
           current.assignee_type === "Employee"
             ? current.hrms_employee_id || null

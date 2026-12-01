@@ -185,7 +185,7 @@
    "fieldname": "assignee_type",
    "fieldtype": "Select",
    "label": "Assign To",
-   "options": "Employee\nFreelancer",
+   "options": "Employee\nFreelancer\nPBT Resource",
    "default": "Employee"
   },
   {
@@ -229,6 +229,42 @@
    "fieldname": "pbt_project_status",
    "fieldtype": "Data",
    "label": "PBT Project Status",
+   "read_only": 1
+  },
+  {
+   "description": "Milestone id in the selected PBT project; re-checked against PBT on save.",
+   "fieldname": "milestone_id",
+   "fieldtype": "Data",
+   "label": "PBT Milestone ID"
+  },
+  {
+   "fieldname": "milestone_name",
+   "fieldtype": "Data",
+   "label": "PBT Milestone",
+   "read_only": 1
+  },
+  {
+   "description": "PBT assignment id; re-checked against the selected project on save.",
+   "fieldname": "assignment_id",
+   "fieldtype": "Data",
+   "label": "PBT Assignment ID"
+  },
+  {
+   "fieldname": "resource_type",
+   "fieldtype": "Data",
+   "label": "PBT Resource Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resource_code",
+   "fieldtype": "Data",
+   "label": "PBT Resource Code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resource_name",
+   "fieldtype": "Data",
+   "label": "PBT Resource",
    "read_only": 1
   },
   {

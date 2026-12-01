@@ -36,6 +36,12 @@ LIST_FIELDS = [
     "pbt_project_id",
     "pbt_project_name",
     "pbt_project_status",
+    "milestone_id",
+    "milestone_name",
+    "assignment_id",
+    "resource_type",
+    "resource_code",
+    "resource_name",
     "hrms_employee_id",
     "hrms_employee_name",
     "start_date",
@@ -53,6 +59,7 @@ EDITABLE_FIELDS = (
     "project",
     "pbt_project_id",
     "milestone",
+    "milestone_id",
     "start_date",
     "due_date",
 )
@@ -138,7 +145,7 @@ def get_tasks(
     page = max(1, int(page))
 
     conditions = view_filters(view)
-    for fieldname in ("status", "priority", "assigned_to", "project"):
+    for fieldname in ("status", "priority", "assigned_to", "project", "pbt_project_id"):
         if filters.get(fieldname):
             conditions.append([DOCTYPE, fieldname, "=", filters[fieldname]])
 
@@ -253,6 +260,42 @@ def get_pbt_projects(
         status=status or None,
         client_id=client_id or None,
     )
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+@agent_only
+def get_pbt_project_milestones(project_id: str, status: str | None = None) -> list[dict]:
+    """Active milestones for one PBT project; archived milestones are excluded upstream."""
+    return external_call(
+        pbt.get_all_project_milestones,
+        project_id,
+        status=status or None,
+    )
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+@agent_only
+def get_pbt_project_resources(
+    project_id: str,
+    milestone_id: str | None = None,
+    resource_type: str | None = None,
+    status: str | None = "active",
+) -> list[dict]:
+    """Active PBT assignments, including project-level rows when a milestone filter is given."""
+    resources = external_call(
+        pbt.get_all_project_resources,
+        project_id,
+        resource_type=resource_type or None,
+        status=status or "active",
+    )
+    if milestone_id:
+        milestone_id = str(milestone_id)
+        resources = [
+            resource
+            for resource in resources
+            if resource["milestone_id"] in (None, milestone_id)
+        ]
+    return resources
 
 
 @frappe.whitelist(methods=["GET","POST"])
@@ -636,6 +679,12 @@ ASSIGNEE_FIELDS = (
     "hrms_employee_name",
     "hrms_department",
     "hrms_designation",
+    "milestone_id",
+    "milestone_name",
+    "assignment_id",
+    "resource_type",
+    "resource_code",
+    "resource_name",
 )
 
 
@@ -646,19 +695,30 @@ def assign_task(
     assignee_type: str,
     hrms_employee_id: str | None = None,
     freelancer: str | None = None,
+    assignment_id: str | None = None,
 ) -> dict:
-    """Hand a task to an HRMS employee or a freelancer.
+    """Hand a task to an HRMS employee, freelancer, or active PBT resource.
 
     Only sets the fields; HD Task.validate verifies the employee in HRMS, links a user by email,
-    clears the fields of the other type, and on_update sends the assignment notification.
+    verifies PBT assignments against the selected project, clears other assignee types, and
+    on_update sends the assignment notification.
     Returns the assignment, not the whole task: the caller may lose read access by reassigning."""
-    if assignee_type not in ("Employee", "Freelancer"):
+    if assignee_type not in ("Employee", "Freelancer", "PBT Resource"):
         frappe.throw(_("Invalid assignee type"), exc=InvalidTask)
 
     doc = load_for_update(name)
     doc.check_permission("write")
 
-    if assignee_type == "Employee":
+    if assignee_type == "PBT Resource":
+        if not doc.pbt_project_id:
+            frappe.throw(_("PBT resources can only be assigned to a PBT project"), exc=InvalidTask)
+        if not assignment_id:
+            frappe.throw(_("Select a PBT resource"), exc=InvalidTask)
+        doc.assignment_id = assignment_id
+        doc.hrms_employee_id = None
+        doc.freelancer = None
+        doc.assigned_to = None
+    elif assignee_type == "Employee":
         if not hrms_employee_id:
             frappe.throw(_("Select an employee"), exc=InvalidTask)
         if hrms_employee_id != doc.hrms_employee_id:
@@ -666,10 +726,12 @@ def assign_task(
             doc.assigned_to = None
         doc.hrms_employee_id = hrms_employee_id
         doc.freelancer = None
+        doc.assignment_id = None
     else:
         if not freelancer or not frappe.db.exists("HD Task Freelancer", freelancer):
             frappe.throw(_("Select a valid freelancer"), exc=InvalidTask)
         doc.freelancer = freelancer
+        doc.assignment_id = None
     doc.assignee_type = assignee_type
 
     try:
@@ -704,8 +766,37 @@ def update_task_fields(name: str, values: dict | str) -> dict:
 
     doc = load_for_update(name)
     doc.check_permission("write")
+    old_project = doc.project
+    old_pbt_project_id = doc.pbt_project_id
+    old_milestone_id = doc.milestone_id
+    old_assignee_type = doc.assignee_type
     for fieldname, value in changes.items():
         doc.set(fieldname, value if value not in ("", None) else None)
+
+    pbt_context_changed = old_pbt_project_id != doc.pbt_project_id or (
+        (old_pbt_project_id or doc.pbt_project_id) and old_project != doc.project
+    )
+    pbt_milestone_changed = (
+        old_milestone_id != doc.milestone_id and bool(old_pbt_project_id or doc.pbt_project_id)
+    )
+    if pbt_context_changed or (pbt_milestone_changed and old_assignee_type == "PBT Resource"):
+        doc.assignment_id = None
+        doc.resource_type = None
+        doc.resource_code = None
+        doc.resource_name = None
+        if pbt_context_changed and "milestone_id" not in changes:
+            doc.milestone_id = None
+            doc.milestone_name = None
+        doc.flags.allow_unassigned_pbt_resource = True
+    if pbt_context_changed and doc.pbt_project_id:
+        doc.assignee_type = "PBT Resource"
+        doc.assigned_to = None
+        doc.hrms_employee_id = None
+        doc.freelancer = None
+    elif pbt_context_changed and old_assignee_type == "PBT Resource":
+        doc.assignee_type = "Employee"
+        doc.assigned_to = None
+        doc.hrms_employee_id = None
 
     try:
         doc.save()

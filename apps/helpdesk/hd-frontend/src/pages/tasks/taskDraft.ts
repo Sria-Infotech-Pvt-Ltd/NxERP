@@ -4,8 +4,10 @@ import { reactive } from "vue";
 export interface TaskDraft {
   subject: string;
   project: string; // "pbt:<project_id>" or "local:<HD Task Project name>", as in the form
-  milestone: string;
-  assignee_type: "Employee" | "Freelancer";
+  milestone: string; // local milestone name; empty for PBT milestones
+  milestone_id: string; // PBT milestone id; empty for local milestones
+  assignment_id: string; // PBT assignment id; empty for local assignees
+  assignee_type: "Employee" | "Freelancer" | "PBT Resource";
   hrms_employee_id: string; // HRMS employee id; "" unless assignee_type is Employee
   freelancer: string; // HD Task Freelancer name; "" unless assignee_type is Freelancer
   status: string;

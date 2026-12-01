@@ -203,6 +203,16 @@ const options = computed(() => ({
     },
     assigned_to: {
       custom: ({ item, row }) => {
+        if (row?.assignee_type === "PBT Resource" && row.resource_name) {
+          return h("div", { class: "flex min-w-0 items-baseline gap-1.5" }, [
+            h("span", { class: "truncate text-p-sm text-ink-gray-8" }, row.resource_name),
+            h(
+              "span",
+              { class: "shrink-0 text-p-xs text-ink-gray-5" },
+              `PBT · ${__(row.resource_type || __("Resource"))}`
+            ),
+          ]);
+        }
         // A freelancer task has no user in assigned_to: show the freelancer, like the task sidebar does.
         if (row?.assignee_type === "Freelancer" && row.freelancer) {
           return h("div", { class: "flex min-w-0 items-baseline gap-1.5" }, [

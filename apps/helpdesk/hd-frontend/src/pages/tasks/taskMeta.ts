@@ -16,11 +16,17 @@ export interface TaskRow {
   reviewer?: string | null;
   project?: string | null;
   milestone?: string | null;
-  assignee_type?: "Employee" | "Freelancer";
+  assignee_type?: "Employee" | "Freelancer" | "PBT Resource";
   freelancer?: string | null;
   pbt_project_id?: string | null;
   pbt_project_name?: string | null;
   pbt_project_status?: string | null;
+  milestone_id?: string | null;
+  milestone_name?: string | null;
+  assignment_id?: string | null;
+  resource_type?: "employee" | "freelancer" | "vendor" | "external" | null;
+  resource_code?: string | null;
+  resource_name?: string | null;
   hrms_employee_id?: string | null;
   hrms_employee_name?: string | null;
   hrms_department?: string | null;

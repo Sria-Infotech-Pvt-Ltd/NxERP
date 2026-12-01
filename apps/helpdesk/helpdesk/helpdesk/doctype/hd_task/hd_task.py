@@ -60,6 +60,8 @@ class HDTask(Document):
     def validate(self):
         self.validate_assignee_type()
         self.validate_pbt_project()
+        self.validate_pbt_resource()
+        self.validate_pbt_milestone()
         self.validate_hrms_employee()
         self.validate_milestone()
         self.validate_dates()
@@ -84,7 +86,7 @@ class HDTask(Document):
         if (
             self.is_new()
             and not self.assigned_to
-            and self.assignee_type != "Freelancer"
+            and self.assignee_type not in ("Freelancer", "PBT Resource")
             and not self.hrms_employee_id
         ):
             self.assigned_to = frappe.session.user
@@ -94,6 +96,12 @@ class HDTask(Document):
             if not self.freelancer:
                 frappe.throw(_("Select a freelancer for this task"))
             self.assigned_to = None
+            self.department = None
+            self.designation = None
+            self.hrms_employee_id = None
+        elif self.assignee_type == "PBT Resource":
+            self.assigned_to = None
+            self.freelancer = None
             self.department = None
             self.designation = None
             self.hrms_employee_id = None
@@ -108,7 +116,10 @@ class HDTask(Document):
             return
         if self.project:
             frappe.throw(_("Choose either a PBT project or a local project, not both"))
-        if self.pbt_reference_unchanged():
+        previous = self.get_doc_before_save()
+        if previous and previous.pbt_project_id == self.pbt_project_id:
+            self.pbt_project_name = previous.pbt_project_name
+            self.pbt_project_status = previous.pbt_project_status
             return
 
         project = self.fetch_external(pbt.get_project, self.pbt_project_id)
@@ -116,6 +127,79 @@ class HDTask(Document):
             frappe.throw(_("Project {0} was not found in PBT").format(self.pbt_project_id))
         self.pbt_project_name = project["project_name"]
         self.pbt_project_status = project["status"]
+
+    def validate_pbt_milestone(self):
+        if not self.pbt_project_id:
+            if self.milestone_id:
+                frappe.throw(_("PBT milestones require a PBT project"))
+            self.milestone_name = None
+            return
+        if not self.milestone_id:
+            self.milestone_name = None
+            return
+
+        previous = self.get_doc_before_save()
+        if (
+            previous
+            and previous.pbt_project_id == self.pbt_project_id
+            and previous.milestone_id == self.milestone_id
+        ):
+            self.milestone_name = previous.milestone_name
+            return
+
+        milestone = self.fetch_external(
+            pbt.get_project_milestone, self.pbt_project_id, self.milestone_id
+        )
+        if not milestone:
+            frappe.throw(_("Milestone {0} was not found in PBT").format(self.milestone_id))
+        self.milestone_name = milestone["milestone_name"]
+
+    def validate_pbt_resource(self):
+        if self.assignee_type != "PBT Resource":
+            self.assignment_id = None
+            self.resource_type = None
+            self.resource_code = None
+            self.resource_name = None
+            return
+        if not self.pbt_project_id:
+            frappe.throw(_("PBT resources can only be assigned to a PBT project"))
+        if not self.assignment_id:
+            previous = self.get_doc_before_save()
+            if self.flags.get("allow_unassigned_pbt_resource") or (
+                previous
+                and previous.assignee_type == "PBT Resource"
+                and not previous.assignment_id
+                and previous.pbt_project_id == self.pbt_project_id
+            ):
+                return
+            frappe.throw(_("Select a PBT resource for this task"))
+
+        previous = self.get_doc_before_save()
+        if (
+            previous
+            and previous.pbt_project_id == self.pbt_project_id
+            and previous.milestone_id == self.milestone_id
+            and previous.assignment_id == self.assignment_id
+        ):
+            self.resource_type = previous.resource_type
+            self.resource_code = previous.resource_code
+            self.resource_name = previous.resource_name
+            return
+
+        resource = self.fetch_external(
+            pbt.get_project_resource, self.pbt_project_id, self.assignment_id
+        )
+        if not resource:
+            frappe.throw(_("PBT assignment {0} is not active or was not found").format(self.assignment_id))
+        if self.milestone_id and resource["milestone_id"] not in (None, self.milestone_id):
+            frappe.throw(_("The PBT assignment does not belong to the selected milestone"))
+        if not self.milestone_id and resource["milestone_id"]:
+            self.milestone_id = resource["milestone_id"]
+            self.milestone_name = resource["milestone_name"]
+
+        self.resource_type = resource["resource_type"]
+        self.resource_code = resource["resource_code"]
+        self.resource_name = resource["resource_name"]
 
     def validate_hrms_employee(self):
         """Verify the employee in HRMS and link a Frappe User only through a matching email.
@@ -145,10 +229,6 @@ class HDTask(Document):
         self.hrms_department = employee["department"]
         self.hrms_designation = employee["designation"]
         self.assigned_to = map_emails_to_users([employee["email"]]).get(employee["email"])
-
-    def pbt_reference_unchanged(self):
-        previous = self.get_doc_before_save()
-        return bool(previous and previous.pbt_project_id == self.pbt_project_id)
 
     @staticmethod
     def fetch_external(fn, *args):

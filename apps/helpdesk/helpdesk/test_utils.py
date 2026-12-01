@@ -1183,6 +1183,77 @@ def pbt_page(results: list, page: int = 1, total_pages: int = 1, count: int | No
     )
 
 
+def pbt_milestone(
+    milestone_id: str | int = 101,
+    milestone_name: str = "M1 - Discovery",
+    **extra,
+):
+    return {
+        "milestone_id": milestone_id,
+        "milestone_name": milestone_name,
+        "sequence": 1,
+        "status": "in_progress",
+        "status_display": "In Progress",
+        "start_date": "2026-09-20",
+        "end_date": None,
+        "completion_percent": 40,
+        "updated_at": "2026-11-16T06:52:55Z",
+        **extra,
+    }
+
+
+def pbt_resource(
+    assignment_id: str | int = 501,
+    resource_type: str = "employee",
+    resource_code: str | None = "10000004",
+    resource_name: str = "Sample Employee",
+    **extra,
+):
+    return {
+        "assignment_id": assignment_id,
+        "resource_type": resource_type,
+        "resource_type_display": resource_type.title(),
+        "resource_code": resource_code,
+        "resource_name": resource_name,
+        "role": None,
+        "milestone_id": 101,
+        "milestone_name": "M1 - Discovery",
+        "start_date": "2026-10-01",
+        "end_date": "2026-12-31",
+        "allocation_percent": 100,
+        "status": "active",
+        "status_display": "Active",
+        "updated_at": "2026-11-16T06:20:02Z",
+        **extra,
+    }
+
+
+def pbt_external_page(
+    results: list,
+    page: int = 1,
+    total_pages: int = 1,
+    count: int | None = None,
+    project_id: str = "P-1",
+    project_name: str = "Test PBT Project",
+    message: str = "PBT list retrieved.",
+):
+    return FakeResponse(
+        {
+            "status": "success",
+            "message": message,
+            "data": {
+                "project_id": project_id,
+                "project_name": project_name,
+                "count": len(results) if count is None else count,
+                "page": page,
+                "page_size": 100,
+                "total_pages": total_pages,
+                "results": results,
+            },
+        }
+    )
+
+
 def hrms_employee(
     employee_id: str = "E-1",
     employee_name: str = "Test Employee",

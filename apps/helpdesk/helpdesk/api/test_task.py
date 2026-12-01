@@ -409,6 +409,8 @@ class TestHDTask(FrappeTestCase):
             task_api.get_tasks: {},
             task_api.get_task_counts: {},
             task_api.get_pbt_projects: {},
+            task_api.get_pbt_project_milestones: {"project_id": "P-1"},
+            task_api.get_pbt_project_resources: {"project_id": "P-1"},
             task_api.get_hrms_employees: {},
             task_api.get_hrms_employee: {"employee_id": "E-1"},
             task_api.get_task: {"name": "TASK-0001"},
@@ -442,7 +444,7 @@ class TestHDTask(FrappeTestCase):
 
     def test_guest_cannot_reach_endpoints_over_http(self):
         endpoints = task_api_endpoints()
-        self.assertEqual(len(endpoints), 17)
+        self.assertEqual(len(endpoints), 19)
         frappe.set_user("Guest")
         for name in endpoints:
             with self.subTest(endpoint=name):
@@ -1136,6 +1138,8 @@ class TestHDTask(FrappeTestCase):
             task_api.get_task_form_options,
             task_api.get_mentionable_users,
             task_api.get_pbt_projects,
+            task_api.get_pbt_project_milestones,
+            task_api.get_pbt_project_resources,
             task_api.get_hrms_employees,
             task_api.get_hrms_employee,
         )

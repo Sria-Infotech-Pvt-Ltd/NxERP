@@ -88,7 +88,16 @@
         </h3>
         <dl class="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2.5 text-p-sm">
           <dt class="text-ink-gray-5">{{ __("Assignee") }}</dt>
-          <dd v-if="data.assignee || !data.hrms_employee_name">
+          <dd
+            v-if="data.assignee_type === 'PBT Resource'"
+            class="text-ink-gray-8"
+          >
+            {{ data.resource_name || __("PBT resource") }}
+            <span class="text-ink-gray-5">
+              · {{ __("PBT {0}", [__(data.resource_type || "resource")]) }}
+            </span>
+          </dd>
+          <dd v-else-if="data.assignee || !data.hrms_employee_name">
             <TaskUser :user="data.assignee" />
           </dd>
           <dd v-else class="text-ink-gray-8">

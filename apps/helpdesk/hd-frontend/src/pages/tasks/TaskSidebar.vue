@@ -102,16 +102,21 @@
 
             <TaskFieldRow :label="__('Milestone')">
               <TaskPickField
-                :model-value="task.milestone || null"
+                :model-value="milestoneValue"
                 :options="milestoneOptions"
                 :placeholder="__('Set milestone...')"
                 :clear-label="__('No milestone')"
                 :saved-label="milestoneName"
-                :disabled="!canWrite || !task.project"
-                @change="(v) => save({ milestone: v })"
+                :loading="pbtMilestones.loading || formOptions.loading"
+                :disabled="!canWrite || (!task.project && !task.pbt_project_id)"
+                @open="(opened) => opened && loadMilestones()"
+                @change="changeMilestone"
               />
               <p v-if="milestoneHint" class="mt-1 px-2 text-p-xs text-ink-gray-5">
                 {{ milestoneHint }}
+              </p>
+              <p v-if="task.pbt_project_id && pbtMilestoneError" class="mt-1 px-2 text-p-xs text-ink-red-6">
+                {{ pbtMilestoneError }}
               </p>
             </TaskFieldRow>
           </div>
@@ -232,24 +237,61 @@ const reviewerOptions = computed(() =>
 );
 
 const milestoneOptions = computed(() =>
-  (options.value.milestones || []).map((m) => ({
-    label: m.milestone_name,
-    value: m.name,
-  }))
+  props.task.pbt_project_id
+    ? ((pbtMilestones.data || []) as PbtMilestone[]).map((milestone) => ({
+        label: milestone.milestone_name,
+        value: `pbt:${milestone.milestone_id}`,
+      }))
+    : (options.value.milestones || []).map((m) => ({
+        label: m.milestone_name,
+        value: m.name,
+      }))
 );
-const milestoneName = computed(
-  () =>
-    options.value.milestones?.find((m) => m.name === props.task.milestone)
-      ?.milestone_name || props.task.milestone
+const milestoneValue = computed(() =>
+  props.task.pbt_project_id
+    ? props.task.milestone_id
+      ? `pbt:${props.task.milestone_id}`
+      : null
+    : props.task.milestone || null
+);
+const milestoneName = computed(() =>
+  props.task.pbt_project_id
+    ? props.task.milestone_name || props.task.milestone_id
+    : options.value.milestones?.find((m) => m.name === props.task.milestone)
+        ?.milestone_name || props.task.milestone
 );
 const milestoneHint = computed(() => {
-  if (props.task.pbt_project_id)
-    return __("Milestones are not available for PBT projects yet");
+  if (props.task.pbt_project_id && !pbtMilestones.loading && !pbtMilestones.data?.length)
+    return __("This PBT project has no active milestones");
   if (!props.task.project) return __("Choose a project first");
   if (!formOptions.loading && !options.value.milestones?.length)
     return __("This project has no milestones yet");
   return "";
 });
+type PbtMilestone = { milestone_id: string; milestone_name: string };
+const pbtMilestones = createResource({
+  url: "helpdesk.api.task.get_pbt_project_milestones",
+  method: "GET",
+  auto: false,
+});
+const pbtMilestoneError = computed(() => {
+  const e = pbtMilestones.error as { messages?: string[]; message?: string } | null;
+  return e ? e.messages?.[0] || e.message || __("PBT milestones could not be loaded") : "";
+});
+function loadMilestones() {
+  if (props.task.pbt_project_id) {
+    pbtMilestones.fetch({ project_id: props.task.pbt_project_id });
+    return;
+  }
+  if (props.task.project) formOptions.fetch({ project: props.task.project });
+}
+function changeMilestone(value: string) {
+  if (props.task.pbt_project_id) {
+    save({ milestone_id: value.startsWith("pbt:") ? value.slice(4) : "", milestone: "" });
+  } else {
+    save({ milestone: value, milestone_id: "" });
+  }
+}
 
 // Same two sources as the New task dialog: PBT through the server proxy, plus local projects.
 const pbtProjects = createResource({
@@ -297,13 +339,13 @@ const projectValue = computed(() => {
   return null;
 });
 
-// A project change always empties the milestone (milestones belong to one local project), in the same save,
+// A project change always empties the milestone, in the same save,
 // so the server never sees a milestone that does not fit its project.
 function changeProject(value: string) {
   if (value.startsWith("pbt:"))
-    save({ pbt_project_id: value.slice(4), project: "", milestone: "" });
+    save({ pbt_project_id: value.slice(4), project: "", milestone: "", milestone_id: "" });
   else if (value.startsWith("local:"))
-    save({ project: value.slice(6), pbt_project_id: "", milestone: "" });
-  else save({ project: "", pbt_project_id: "", milestone: "" });
+    save({ project: value.slice(6), pbt_project_id: "", milestone: "", milestone_id: "" });
+  else save({ project: "", pbt_project_id: "", milestone: "", milestone_id: "" });
 }
 </script>

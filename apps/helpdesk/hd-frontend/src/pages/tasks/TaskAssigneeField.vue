@@ -3,8 +3,8 @@
     <Combobox
       :model-value="current"
       :options="groups"
-      :disabled="!canWrite"
-      :loading="employees.loading"
+      :disabled="!canWrite || assign.loading || (isPbtProject && pbtResources.loading)"
+      :loading="isPbtProject ? pbtResources.loading : employees.loading"
       :empty-text="__('No matches')"
       variant="ghost"
       trigger="button"
@@ -37,8 +37,11 @@
       </template>
     </Combobox>
     <!-- HRMS down: freelancers can still be chosen, and the reason is shown where the choice is made. -->
-    <p v-if="hrmsError" class="mt-1 px-2 text-p-xs text-ink-red-6">
+    <p v-if="!isPbtProject && hrmsError" class="mt-1 px-2 text-p-xs text-ink-red-6">
       {{ hrmsError }}
+    </p>
+    <p v-if="isPbtProject && pbtError" class="mt-1 px-2 text-p-xs text-ink-red-6">
+      {{ pbtError }}
     </p>
     <p v-if="assignError" class="mt-1 px-2 text-p-xs text-ink-red-6">
       {{ assignError }}
@@ -61,6 +64,7 @@ const props = defineProps<{
 const emit = defineEmits<{ assigned: [patch: Partial<TaskDetail>] }>();
 
 const canWrite = computed(() => props.task.permissions.write);
+const isPbtProject = computed(() => !!props.task.pbt_project_id);
 const assignError = ref("");
 
 const employees = createResource({
@@ -68,13 +72,30 @@ const employees = createResource({
   method: "GET",
   auto: false,
 });
-// HRMS is only asked when the list is opened, not on every page view.
+const pbtResources = createResource({
+  url: "helpdesk.api.task.get_pbt_project_resources",
+  method: "GET",
+  auto: false,
+});
+// External lists are fetched only when the assignee picker is opened.
 function onOpen(open: boolean) {
-  if (open && !employees.data && !employees.loading) employees.fetch();
+  if (!open) return;
+  if (isPbtProject.value) {
+    pbtResources.fetch({
+      project_id: props.task.pbt_project_id,
+      milestone_id: props.task.milestone_id || undefined,
+    });
+  } else if (!employees.data && !employees.loading) {
+    employees.fetch();
+  }
 }
 const hrmsError = computed(() => {
   const e = employees.error as { messages?: string[]; message?: string } | null;
   return e ? e.messages?.[0] || e.message || __("HRMS is unavailable") : "";
+});
+const pbtError = computed(() => {
+  const e = pbtResources.error as { messages?: string[]; message?: string } | null;
+  return e ? e.messages?.[0] || e.message || __("PBT resources are unavailable") : "";
 });
 
 type HrmsEmployee = { employee_id: string; employee_name: string };
@@ -95,14 +116,31 @@ const employeeOptions = computed(() => {
 const freelancerOptions = computed(() =>
   props.freelancers.map((f) => ({ label: f.freelancer_name, value: `fl:${f.name}` }))
 );
+const pbtResourceOptions = computed(() =>
+  ((pbtResources.data || []) as {
+    assignment_id: string;
+    resource_type: string;
+    resource_code: string | null;
+    resource_name: string;
+    milestone_name: string | null;
+  }[]).map((resource) => ({
+    label: `${resource.resource_name} · ${__(resource.resource_type)} · ${
+      resource.resource_code || __("No code")
+    } · ${resource.milestone_name || __("Project-wide")} (#${resource.assignment_id})`,
+    value: `pbt:${resource.assignment_id}`,
+  }))
+);
 const groups = computed(() =>
-  [
-    { group: __("Employee (HRMS)"), options: employeeOptions.value },
-    { group: __("Freelancer"), options: freelancerOptions.value },
-  ].filter((g) => g.options.length)
+  isPbtProject.value
+    ? [{ group: __("PBT resources"), options: pbtResourceOptions.value }]
+    : [
+        { group: __("Employee (HRMS)"), options: employeeOptions.value },
+        { group: __("Freelancer"), options: freelancerOptions.value },
+      ].filter((g) => g.options.length)
 );
 
 const current = computed(() => {
+  if (props.task.assignment_id) return `pbt:${props.task.assignment_id}`;
   if (props.task.assignee_type === "Freelancer" && props.task.freelancer)
     return `fl:${props.task.freelancer}`;
   if (props.task.hrms_employee_id) return `emp:${props.task.hrms_employee_id}`;
@@ -115,19 +153,25 @@ const freelancerName = computed(
     props.task.freelancer
 );
 const name = computed(() =>
-  props.task.assignee_type === "Freelancer"
-    ? freelancerName.value || ""
-    : props.task.hrms_employee_name || props.task.assignee?.full_name || ""
+  props.task.assignee_type === "PBT Resource"
+    ? props.task.resource_name || ""
+    : props.task.assignee_type === "Freelancer"
+      ? freelancerName.value || ""
+      : props.task.hrms_employee_name || props.task.assignee?.full_name || ""
 );
 const image = computed(() =>
-  props.task.assignee_type === "Freelancer" ? undefined : props.task.assignee?.user_image || undefined
+  props.task.assignee_type === "Freelancer" || props.task.assignee_type === "PBT Resource"
+    ? undefined
+    : props.task.assignee?.user_image || undefined
 );
 const hint = computed(() =>
-  props.task.assignee_type === "Freelancer"
-    ? __("Freelancer")
-    : [__("Employee"), props.task.hrms_department, props.task.hrms_designation]
-        .filter(Boolean)
-        .join(" · ")
+  props.task.assignee_type === "PBT Resource"
+    ? `${__("PBT resource")} · ${__(props.task.resource_type || "")}`
+    : props.task.assignee_type === "Freelancer"
+      ? __("Freelancer")
+      : [__("Employee"), props.task.hrms_department, props.task.hrms_designation]
+          .filter(Boolean)
+          .join(" · ")
 );
 
 const assign = createResource({
@@ -158,6 +202,14 @@ function pick(value: unknown) {
       name: props.task.name,
       assignee_type: "Employee",
       hrms_employee_id: choice.slice(4),
+      freelancer: null,
+    });
+  } else if (choice.startsWith("pbt:")) {
+    assign.submit({
+      name: props.task.name,
+      assignee_type: "PBT Resource",
+      assignment_id: choice.slice(4),
+      hrms_employee_id: null,
       freelancer: null,
     });
   }
