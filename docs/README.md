@@ -12,6 +12,7 @@ labelled **FACT** (verified, with evidence), **ASSUMPTION** or **DECISION**; whe
 | See every existing, planned and proposed application | [ecosystem/application-registry.md](ecosystem/application-registry.md) ([how the lists differ](ecosystem/README.md)) |
 | Work on the hybrid database programme (branches, worktrees) | [governance/hybrid-programme-workflow.md](governance/hybrid-programme-workflow.md) |
 | Find out what is done and what is open | [PROGRESS.md](PROGRESS.md), [acceptance/acceptance-report.md](acceptance/acceptance-report.md) |
+| Run the full Docker stack correctly (containers, site roles, peers, SSO; for agents) | [runbooks/docker-local-stack-for-agents.md](runbooks/docker-local-stack-for-agents.md) |
 | Fix a login or environment problem | [runbooks/login-recovery.md](runbooks/login-recovery.md), [guides/troubleshooting.md](guides/troubleshooting.md) |
 
 The project rules live in the repository root: [CLAUDE.md](../CLAUDE.md) (non-negotiable rules for people and AI assistants),
