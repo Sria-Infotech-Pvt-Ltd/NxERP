@@ -180,6 +180,26 @@ const portalRoutes = [
       auth: true,
     },
   },
+  // Employee Routes: an employee's own Project Budgeting tasks
+  {
+    path: "/my-tasks",
+    name: "MyTasks",
+    component: () => import("@/pages/employee/MyTasks.vue"),
+    meta: {
+      public: true,
+      auth: true,
+    },
+  },
+  {
+    path: "/my-tasks/:taskId",
+    name: "MyTask",
+    component: () => import("@/pages/employee/MyTask.vue"),
+    props: true,
+    meta: {
+      public: true,
+      auth: true,
+    },
+  },
   {
     path: "/kb-public",
     name: "CustomerKnowledgeBase",
@@ -242,6 +262,8 @@ export const router = createRouter({
   routes,
 });
 
+const EMPLOYEE_ROUTES = ["MyTasks", "MyTask"];
+
 router.beforeEach(async (to, _, next) => {
   const authStore = useAuthStore();
   isCustomerPortal.value = to.meta.public || false;
@@ -258,6 +280,9 @@ router.beforeEach(async (to, _, next) => {
     window.location.href =
       LOGIN_PAGE +
       (redirectURL ? `?redirect-to=/helpdesk${redirectURL}` : "/helpdesk");
+  } else if (authStore.isEmployee && !EMPLOYEE_ROUTES.includes(String(to.name))) {
+    // The server refuses an employee everything else anyway; this only keeps them on their own pages.
+    next({ name: "MyTasks" });
   } else if (to.name === "TicketAgent" && !authStore.isAgent) {
     const ticketId = to.params.ticketId;
     next({

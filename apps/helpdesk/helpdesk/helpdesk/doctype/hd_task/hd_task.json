@@ -26,6 +26,20 @@
   "hrms_employee_name",
   "hrms_department",
   "hrms_designation",
+  "section_pbt_task",
+  "source",
+  "pbt_task_id",
+  "pbt_task_status",
+  "pbt_milestone_id",
+  "pbt_milestone_name",
+  "column_break_pbt_task",
+  "pbt_assignee_type",
+  "pbt_assignee_code",
+  "pbt_assignee_name",
+  "pbt_allocated_hours",
+  "pbt_consumed_hours",
+  "pbt_updated_at",
+  "pbt_removed_on",
   "section_dates",
   "start_date",
   "column_break_dates",
@@ -48,7 +62,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Subject",
-   "reqd": 1
+   "reqd": 1,
+   "length": 255
   },
   {
    "default": "Planned",
@@ -182,11 +197,11 @@
    "options": "HD Task Milestone"
   },
   {
+   "default": "Employee",
    "fieldname": "assignee_type",
    "fieldtype": "Select",
    "label": "Assign To",
-   "options": "Employee\nFreelancer",
-   "default": "Employee"
+   "options": "Employee\nFreelancer"
   },
   {
    "fieldname": "department",
@@ -259,11 +274,101 @@
    "fieldtype": "Data",
    "label": "HRMS Designation",
    "read_only": 1
+  },
+  {
+   "depends_on": "eval: doc.pbt_task_id",
+   "fieldname": "section_pbt_task",
+   "fieldtype": "Section Break",
+   "label": "Project Budgeting Task"
+  },
+  {
+   "default": "Helpdesk",
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Source",
+   "options": "Helpdesk\nProject Budgeting",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_task_id",
+   "fieldtype": "Data",
+   "label": "PBT Task ID",
+   "no_copy": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "pbt_task_status",
+   "fieldtype": "Data",
+   "label": "PBT Task Status",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_milestone_id",
+   "fieldtype": "Data",
+   "label": "PBT Milestone ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_milestone_name",
+   "fieldtype": "Data",
+   "label": "PBT Milestone",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_pbt_task",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "pbt_assignee_type",
+   "fieldtype": "Data",
+   "label": "PBT Assignee Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_assignee_code",
+   "fieldtype": "Data",
+   "label": "PBT Assignee Code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_assignee_name",
+   "fieldtype": "Data",
+   "label": "PBT Assignee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_allocated_hours",
+   "fieldtype": "Float",
+   "label": "Allocated Hours",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_consumed_hours",
+   "fieldtype": "Float",
+   "label": "Consumed Hours",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pbt_updated_at",
+   "fieldtype": "Datetime",
+   "label": "PBT Updated At (UTC)",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "description": "Set when the daily check found the task deleted in Project Budgeting; the task was then cancelled.",
+   "fieldname": "pbt_removed_on",
+   "fieldtype": "Datetime",
+   "label": "Removed From Project Budgeting On",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-30 10:00:00.000000",
+ "modified": "2026-12-22 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Helpdesk",
  "name": "HD Task",

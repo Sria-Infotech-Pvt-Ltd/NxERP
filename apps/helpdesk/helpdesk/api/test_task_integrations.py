@@ -1,8 +1,11 @@
 """HRMS and PBT proxies and the external references on HD Task.
 
-Every external call is mocked (see mock_external_api). The HRMS response shape is UNVERIFIED,
-so those tests pin the mapping table in helpdesk.integrations.external.hrms, not a live contract.
+Every external call is mocked (see mock_external_api). The HRMS (AIRA) tests follow the contract AIRA confirmed on
+2026-12-23 from a fictional sample, not a live response.
 """
+
+import time
+from unittest.mock import patch
 
 import frappe
 import requests
@@ -14,11 +17,13 @@ from helpdesk.api.task import (
     get_hrms_employees,
     get_pbt_projects,
 )
-from helpdesk.integrations.external import hrms, pbt
+from helpdesk.integrations.external import hrms, pbt, pbt_task_sync
 from helpdesk.integrations.external.client import ExternalAPIError
 from helpdesk.test_utils import (
     INVALID_JSON,
     FakeResponse,
+    aira_directory,
+    aira_employee,
     create_agent,
     hrms_employee,
     make_plain_user,
@@ -28,12 +33,16 @@ from helpdesk.test_utils import (
     mock_external_api,
     pbt_page,
     pbt_project,
+    reset_pbt_sync_state,
+    set_agent_aira_employee_id,
 )
 
 AGENT = "ext-agent@example.com"
 MAPPED = "ext-mapped@example.com"
 DISABLED = "ext-disabled@example.com"
 PLAIN = "ext-plain@example.com"
+# mock_external_api patches time.sleep (retry waits); a test that must really wait keeps the original.
+REAL_SLEEP = time.sleep
 
 
 def pbt_only(results=None, **kwargs):
@@ -315,18 +324,174 @@ class TestHRMSClient(FrappeTestCase):
         self.assertEqual(calls, [])
 
 
+class TestAiraEmployeeListCache(FrappeTestCase):
+    """The task form's Employee list (hrms.get_employees) is cached for five minutes; the hourly match is not."""
+
+    ROWS = [aira_employee(f"E{n:03}", f"e{n}@example.com") for n in range(150)]
+
+    def setUp(self):
+        frappe.set_user("Administrator")
+        create_agent(AGENT)
+
+    def tearDown(self):
+        frappe.set_user("Administrator")
+        hrms.clear_employee_cache()
+
+    def test_a_complete_list_is_read_once_and_cached_for_five_minutes(self):
+        with mock_external_api(aira_directory(self.ROWS)) as calls:
+            first = hrms.get_employees()
+            again = hrms.get_employees()
+            ttl = frappe.cache.ttl(frappe.cache.make_key(hrms.EMPLOYEES_CACHE_KEY))
+        self.assertEqual([c[1]["page"] for c in calls], [1, 2])
+        self.assertEqual(len(first), 150)
+        self.assertEqual(again, first)
+        self.assertTrue(0 < ttl <= 300, ttl)
+
+    def test_reopening_the_employee_dropdown_uses_the_cache(self):
+        with mock_external_api(aira_directory(self.ROWS)) as calls:
+            frappe.set_user(AGENT)
+            for _ in range(5):
+                rows = get_hrms_employees()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(rows), 150)
+
+    def test_a_caller_changing_the_list_does_not_change_the_cache(self):
+        with mock_external_api(aira_directory(self.ROWS)):
+            hrms.get_employees()[0]["employee_name"] = "changed"
+            self.assertNotEqual(hrms.get_employees()[0]["employee_name"], "changed")
+
+    def test_the_cache_expires(self):
+        with patch.object(hrms, "EMPLOYEES_CACHE_SECONDS", 1), mock_external_api(aira_directory(self.ROWS)) as calls:
+            hrms.get_employees()
+            REAL_SLEEP(1.5)
+            hrms.get_employees()
+        self.assertEqual([c[1]["page"] for c in calls], [1, 2, 1, 2])
+
+    def test_a_failed_read_is_not_cached(self):
+        answers = [FakeResponse({}, 500)]
+
+        def handler(url, params, headers):
+            return answers.pop(0) if answers else aira_directory(self.ROWS)(url, params, headers)
+
+        with mock_external_api(handler) as calls:
+            with self.assertRaises(ExternalAPIError):
+                hrms.get_employees()
+            self.assertEqual(len(hrms.get_employees()), 150)
+            hrms.get_employees()
+        self.assertEqual(len(calls), 3)
+
+    def test_a_failure_on_a_later_page_is_not_cached(self):
+        with mock_external_api(aira_directory(self.ROWS, fail_page=2)) as calls:
+            for _ in range(2):
+                with self.assertRaises(ExternalAPIError):
+                    hrms.get_employees()
+        self.assertEqual([c[1]["page"] for c in calls], [1, 2, 1, 2])
+        self.assertIsNone(frappe.cache.get_value(hrms.EMPLOYEES_CACHE_KEY, expires=True, use_local_cache=False))
+
+    def test_an_incomplete_list_is_returned_but_not_cached(self):
+        def endless(url, params, headers):
+            return FakeResponse({"status": "success", "data": {"total_pages": 10**6, "results": [aira_employee()]}})
+
+        with mock_external_api(endless) as calls:
+            hrms.get_employees()
+            hrms.get_employees()
+        self.assertEqual(len(calls), 2 * hrms.MAX_PAGES)
+
+    def test_an_empty_list_is_not_cached(self):
+        with mock_external_api(aira_directory([])) as calls:
+            self.assertEqual(hrms.get_employees(), [])
+            self.assertEqual(hrms.get_employees(), [])
+        self.assertEqual(len(calls), 2)
+
+    def test_the_hourly_match_never_uses_the_cache(self):
+        with mock_external_api(aira_directory(self.ROWS)) as calls:
+            hrms.get_employees()
+            hrms.get_employee_directory()
+            hrms.get_employee_directory()
+        self.assertEqual(len(calls), 6)
+        self.assertTrue(all(c[1].get("include_inactive") == "true" for c in calls[2:]))
+
+
+class TestRedirectsAreRefused(FrappeTestCase):
+    """A 3xx answer from PBT or AIRA is an error and is never followed, so the X-API-Key header cannot be resent to
+    another address."""
+
+    LOCATION = "http://elsewhere.invalid/collect"
+    CALLS = (
+        ("pbt projects", lambda: pbt.get_all_projects()),
+        ("pbt task feed", lambda: pbt.get_tasks_page()),
+        ("pbt project tasks", lambda: pbt.get_project_tasks_page("P-1")),
+        ("aira employee list", lambda: hrms.get_employees()),
+        ("aira directory", lambda: hrms.get_employee_directory()),
+        ("aira employee", lambda: hrms.get_employee("E-1")),
+    )
+
+    def setUp(self):
+        frappe.set_user("Administrator")
+        reset_pbt_sync_state()
+
+    def tearDown(self):
+        reset_pbt_sync_state()
+        hrms.clear_employee_cache()
+
+    def redirect(self, status):
+        body = {"status": "success", "data": {"total_pages": 1, "results": [hrms_employee()]}}
+        return lambda *a: FakeResponse(body, status, {"Location": self.LOCATION})
+
+    def test_every_pbt_and_aira_call_refuses_a_redirect_with_one_request(self):
+        for status in (301, 302, 303, 307, 308):
+            for name, call in self.CALLS:
+                with self.subTest(status=status, call=name), mock_external_api(self.redirect(status)) as calls:
+                    with self.assertRaises(ExternalAPIError) as ctx:
+                        call()
+                self.assertEqual(ctx.exception.status, status)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn("elsewhere.invalid", ctx.exception.message)
+                self.assertNotIn("test-", ctx.exception.message)
+
+    def test_requests_is_told_not_to_follow_redirects(self):
+        config = {"PBT_API_BASE_URL": "http://pbt.invalid", "PBT_API_KEY": "test-pbt-key"}
+        hrms.clear_employee_cache()
+        with patch("requests.get", return_value=pbt_page([pbt_project()])) as get, patch.dict(
+            "os.environ", config
+        ):
+            pbt.get_all_projects()
+        self.assertIs(get.call_args.kwargs["allow_redirects"], False)
+
+    def test_a_redirect_is_not_retried_but_a_short_429_still_is(self):
+        answers = [FakeResponse({}, 429, {"Retry-After": "1"}), pbt_page([pbt_project()])]
+        with mock_external_api(lambda *a: answers.pop(0)) as calls:
+            self.assertEqual(len(pbt.get_all_projects()), 1)
+        self.assertEqual(len(calls), 2)
+
+    def test_the_task_sync_backs_off_on_a_redirect_and_logs_no_address(self):
+        before = frappe.db.count("HD Task", {"pbt_task_id": ["is", "set"]})
+        with mock_external_api(self.redirect(302)) as calls:
+            pbt_task_sync.run_sync()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(pbt_task_sync.is_paused())
+        self.assertEqual(frappe.db.count("HD Task", {"pbt_task_id": ["is", "set"]}), before)
+        log = frappe.get_last_doc("Error Log")
+        self.assertIn("unexpected redirect", log.error)
+        self.assertNotIn("elsewhere.invalid", log.error)
+
+
 class TestTaskExternalReferences(FrappeTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         create_agent(AGENT)
         make_plain_user(PLAIN)
-        make_plain_user(MAPPED)
-        make_plain_user(DISABLED)
+        # Help Desk agents, so an AIRA employee can be linked to them (only through a confirmed link, in setUp).
+        create_agent(MAPPED)
+        create_agent(DISABLED)
         frappe.db.set_value("User", DISABLED, "enabled", 0)
         frappe.db.commit()
 
     def setUp(self):
+        frappe.set_user("Administrator")
+        set_agent_aira_employee_id(MAPPED, "E-1")
+        set_agent_aira_employee_id(DISABLED, "E-3")
         frappe.set_user(AGENT)
 
     def tearDown(self):
@@ -341,16 +506,20 @@ class TestTaskExternalReferences(FrappeTestCase):
             hrms_employee("E-2", "Unmapped", "nobody@example.com"),
             hrms_employee("E-3", "Disabled", DISABLED),
             hrms_employee("E-4", "No email", None),
+            # The same email as a Help Desk agent but no confirmed link: an email never links.
+            hrms_employee("E-5", "Same email", MAPPED),
         ]
         with mock_external_api(hrms_only(rows)):
             users = {e["employee_id"]: e["user"] for e in get_hrms_employees()}
-        self.assertEqual(users, {"E-1": MAPPED, "E-2": None, "E-3": None, "E-4": None})
+        self.assertEqual(users, {"E-1": MAPPED, "E-2": None, "E-3": None, "E-4": None, "E-5": None})
         with mock_external_api(pbt_only()):
             self.assertEqual(get_pbt_projects(search="x")[0]["project_id"], "P-1")
 
     def test_proxy_detail_and_not_found(self):
         with mock_external_api(hrms_only(detail=hrms_employee("E-1", email=MAPPED))):
             self.assertEqual(get_hrms_employee("E-1")["user"], MAPPED)
+        with mock_external_api(hrms_only(detail=hrms_employee("E-5", email=MAPPED))):
+            self.assertIsNone(get_hrms_employee("E-5")["user"])
         with mock_external_api(hrms_only(detail=hrms_employee("E-2"))):
             with self.assertRaises(frappe.ValidationError):
                 get_hrms_employee("E-1")
@@ -418,6 +587,10 @@ class TestTaskExternalReferences(FrappeTestCase):
         saved = frappe.db.get_value("HD Task", task.name, "description")
         self.assertIn("Line one<br>Line two", saved)
         self.assertNotIn("<script", saved)
+
+    def test_an_employee_with_an_agents_email_but_no_confirmed_link_is_not_assigned(self):
+        with mock_external_api(both([], hrms_employee("E-5", email=MAPPED))):
+            self.assertIsNone(make_task(hrms_employee_id="E-5").assigned_to)
 
     def test_unmapped_employee_is_not_assigned_to_the_creator_or_anyone(self):
         with mock_external_api(both([], hrms_employee("E-2", email="nobody@example.com"))):

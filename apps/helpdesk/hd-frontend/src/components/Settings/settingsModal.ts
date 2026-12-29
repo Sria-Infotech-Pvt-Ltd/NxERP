@@ -6,6 +6,10 @@ import Sla from "./Sla/Sla.vue";
 import HolidayList from "./Holiday/Holiday.vue";
 import FieldDependencyConfig from "./FieldDependency/FieldDependencyConfig.vue";
 import InviteAgents from "./InviteAgents.vue";
+import EmployeeRequests from "./EmployeeRequests.vue";
+import AiraEmployees from "./AiraEmployees.vue";
+import LucideContactRound from "~icons/lucide/contact-2";
+import LucideUserCheck from "~icons/lucide/user-check";
 import LucideMail from "~icons/lucide/mail";
 import LucideMailOpen from "~icons/lucide/mail-open";
 import LucideUser from "~icons/lucide/user";
@@ -97,6 +101,20 @@ export const tabs = computed(() => {
           icon: markRaw(LucideUserPlus),
           component: markRaw(InviteAgents),
           condition: () => auth.isAdmin || auth.isManager,
+        },
+        {
+          // Super Admin only (System Manager or Administrator); the server checks again.
+          label: __("Employee Requests"),
+          icon: markRaw(LucideUserCheck),
+          component: markRaw(EmployeeRequests),
+          condition: () => auth.isAdmin,
+        },
+        {
+          // Super Admin only; reads AIRA's employee list (cached a few minutes), changes nothing.
+          label: __("AIRA Employees"),
+          icon: markRaw(LucideContactRound),
+          component: markRaw(AiraEmployees),
+          condition: () => auth.isAdmin,
         },
         {
           label: __("Teams"),

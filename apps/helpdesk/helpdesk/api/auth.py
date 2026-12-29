@@ -1,5 +1,6 @@
 import frappe
 
+from helpdesk.employee_scope import is_restricted_employee
 from helpdesk.utils import agent_only, get_agent_name, get_agents_team
 from helpdesk.utils import is_agent as _is_agent
 from helpdesk.utils import is_ticket_admin
@@ -27,6 +28,7 @@ def get_user():
 
     roles = frappe.get_roles(current_user)
     is_admin = "System Manager" in roles or "Administrator" in roles
+    is_employee = "HD Employee" in roles
 
     is_agent = _is_agent()
     agent_name = get_agent_name()
@@ -62,6 +64,9 @@ def get_user():
         "has_desk_access": has_desk_access,
         "is_admin": is_admin,
         "is_agent": is_agent,
+        "is_employee": is_employee,
+        # an approved employee in the agent screens, limited to their own work (helpdesk.employee_scope)
+        "is_restricted_employee": is_restricted_employee(current_user),
         "has_agent_record": has_agent_record,
         "user_id": user_id,
         "is_manager": is_manager,

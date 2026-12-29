@@ -27,6 +27,7 @@ def after_install():
     add_agent_manager_permissions()
     setup_comments_and_notifications()
     setup_customer_role()
+    setup_employee_role()
     add_default_assignment_rule()
     create_default_template()
     create_fallback_ticket_type()
@@ -227,6 +228,18 @@ def setup_customer_role(fresh_install=True):
 
     if fresh_install:
         set_portal_defaults(overwrite=True)
+
+
+def setup_employee_role():
+    """Employees see their own Project Budgeting tasks: a portal role, no Desk (helpdesk.integrations.external.employee_access)."""
+    if frappe.db.exists("Role", "HD Employee"):
+        role_doc = frappe.get_doc("Role", "HD Employee")
+    else:
+        role_doc = frappe.new_doc("Role")
+        role_doc.role_name = "HD Employee"
+    role_doc.home_page = "/helpdesk/my-tasks"
+    role_doc.desk_access = 0
+    role_doc.save()
 
 
 def set_portal_defaults(overwrite=False):

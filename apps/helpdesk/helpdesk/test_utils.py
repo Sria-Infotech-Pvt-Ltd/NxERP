@@ -1120,6 +1120,8 @@ FAKE_EXTERNAL_CONFIG = {
     "HRMS_API_KEY": "test-hrms-key",
     "PBT_API_BASE_URL": "http://pbt.invalid",
     "PBT_API_KEY": "test-pbt-key",
+    "PBT_TASK_SYNC": "1",
+    "PBT_WEB_URL": "https://pbt-web.invalid",
 }
 
 
@@ -1129,7 +1131,10 @@ def mock_external_api(handler, config: dict | None = None):
 
     The handler returns a FakeResponse or raises a requests exception. Yields the list of
     (url, params, headers) calls made. `config` replaces the dummy API settings, e.g. {} for
-    an unconfigured integration. Retry sleeps are skipped."""
+    an unconfigured integration. Retry sleeps are skipped. The cached AIRA employee list and the hourly limits on
+    managers' AIRA checks are cleared on entry and exit, so no test sees another test's list or counts."""
+    from helpdesk.integrations.external import hrms
+
     calls = []
 
     def fake_get(url, params=None, headers=None, **kwargs):
@@ -1143,7 +1148,17 @@ def mock_external_api(handler, config: dict | None = None):
         patch("helpdesk.integrations.external.client.requests.get", fake_get),
         patch("helpdesk.integrations.external.client.time.sleep"),
     ):
-        yield calls
+        hrms.clear_employee_cache()
+        reset_aira_check_limits()
+        try:
+            yield calls
+        finally:
+            hrms.clear_employee_cache()
+            reset_aira_check_limits()
+
+
+def reset_aira_check_limits():
+    frappe.cache.delete_keys("hd_aira_link_")
 
 
 def pbt_project(project_id: str = "P-1", project_name: str = "Test PBT Project", **extra):
@@ -1183,6 +1198,63 @@ def pbt_page(results: list, page: int = 1, total_pages: int = 1, count: int | No
     )
 
 
+def pbt_task(task_id=101, status: str = "in_progress", assignee: dict | None = None, **extra):
+    """One task row of PBT's GET /tasks/ shaped like the documented API. `assignee=None` gives an
+    employee E-1; pass {} for a task with no assignee."""
+    return {
+        "task_id": task_id,
+        "title": "Test PBT Task",
+        "description": "First line\nSecond <line>",
+        "status": status,
+        "status_display": status.replace("_", " ").title(),
+        "project_id": 5,
+        "project_name": "Test PBT Project",
+        "milestone_id": 17,
+        "milestone_name": "Test PBT Milestone",
+        "assignee": {"resource_type": "employee", "resource_code": "E-1", "resource_name": "Test Employee"}
+        if assignee is None
+        else (assignee or None),
+        "start_date": "2026-11-01",
+        "end_date": "2026-11-30",
+        "time_tracked": True,
+        "allocated_hours": "40.00",
+        "consumed_hours": "12.50",
+        "created_by_name": "Test User",
+        "created_at": "2026-10-28T10:15:00Z",
+        "updated_at": "2026-11-18T09:00:00Z",
+        **extra,
+    }
+
+
+AIRA_LINK_CLEARED = {
+    "aira_link_status": "Not linked",
+    "aira_employee_id": None,
+    "aira_suggested_employee_id": None,
+    "aira_pause_reason": None,
+    "aira_confirmed_by": None,
+    "aira_confirmed_on": None,
+    "aira_email_fingerprint": None,
+    "aira_record_id": None,
+    "aira_mapping_source": None,
+    "aira_mapped_on": None,
+}
+
+
+def set_agent_aira_employee_id(user: str, employee_id: str | None):
+    """Test shortcut, straight to the database (no checks, no task reassignment): give the user's HD Agent a
+    Confirmed AIRA link to `employee_id`, or no link at all for None. Create the agent with create_agent first."""
+    agent = frappe.db.get_value("HD Agent", {"user": user})
+    values = dict(AIRA_LINK_CLEARED)
+    if employee_id:
+        values.update(
+            aira_link_status="Confirmed",
+            aira_employee_id=employee_id,
+            aira_confirmed_by="Administrator",
+            aira_confirmed_on=frappe.utils.now_datetime(),
+        )
+    frappe.db.set_value("HD Agent", agent, values)
+
+
 def hrms_employee(
     employee_id: str = "E-1",
     employee_name: str = "Test Employee",
@@ -1190,7 +1262,7 @@ def hrms_employee(
     department: str | None = "Engineering",
     designation: str | None = "Developer",
 ):
-    """One HRMS employee row. UNVERIFIED shape: it mirrors FIELD_CANDIDATES in the HRMS client."""
+    """One HRMS employee row in the older `employee_name` shape, still accepted by the HRMS client."""
     return {
         "employee_id": employee_id,
         "employee_name": employee_name,
@@ -1198,3 +1270,194 @@ def hrms_employee(
         "department": department,
         "designation": designation,
     }
+
+
+def pbt_feed(*pages):
+    """Handler for mock_external_api answering PBT's GET /tasks/ with `pages` in order (the last one repeats)."""
+    answers = list(pages)
+
+    def handler(url, params, headers):
+        assert url == "http://pbt.invalid/api/v1/tasks/", url
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    return handler
+
+
+def get_synced_task(task_id):
+    """The HD Task copied from the PBT task `task_id`."""
+    return frappe.get_doc("HD Task", {"pbt_task_id": str(task_id)})
+
+
+def _pbt_time(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+class FakePBTServer:
+    """In-memory PBT for mock_external_api, answering like the documented API.
+
+    GET /tasks/ filters `updated_since` inclusively and orders by (updated_at, task_id); GET /projects/ lists
+    `projects` ({id: name}, by default the projects of the tasks); GET /projects/{id}/tasks/ lists that
+    project's tasks or answers 404 "Project not found.". `responses[path]` (a FakeResponse, or a callable
+    taking (path, params)) replaces the answer for one path; `requests` records (path, params)."""
+
+    def __init__(self, tasks=(), projects: dict | None = None):
+        self.tasks = {str(t["task_id"]): dict(t) for t in tasks}
+        self.projects = projects
+        self.responses = {}
+        self.requests = []
+
+    def add(self, *tasks):
+        for task in tasks:
+            self.tasks[str(task["task_id"])] = dict(task)
+
+    def delete(self, *task_ids):
+        for task_id in task_ids:
+            self.tasks.pop(str(task_id), None)
+
+    def project_names(self) -> dict:
+        if self.projects is not None:
+            return {str(k): v for k, v in self.projects.items()}
+        return {str(t["project_id"]): t["project_name"] for t in self.tasks.values()}
+
+    def __call__(self, url, params, headers):
+        assert url.startswith("http://pbt.invalid/"), url
+        path = url.removeprefix("http://pbt.invalid")
+        self.requests.append((path, dict(params)))
+        if path in self.responses:
+            answer = self.responses[path]
+            return answer(path, params) if callable(answer) else answer
+        page, size = int(params.get("page", 1)), int(params.get("page_size", 20))
+        if path == "/api/v1/tasks/":
+            since = params.get("updated_since")
+            rows = [t for t in self.tasks.values() if not since or _pbt_time(t["updated_at"]) >= _pbt_time(since)]
+            rows.sort(key=lambda t: (_pbt_time(t["updated_at"]), int(t["task_id"])))
+            return self.page(rows, page, size)
+        if path == "/api/v1/projects/":
+            rows = [pbt_project(pid, name) for pid, name in sorted(self.project_names().items())]
+            return self.page(rows, page, size)
+        project_id = path.removeprefix("/api/v1/projects/").removesuffix("/tasks/")
+        assert path == f"/api/v1/projects/{project_id}/tasks/", path
+        if project_id not in self.project_names():
+            return FakeResponse({"status": "error", "message": "Project not found.", "data": None}, 404)
+        rows = sorted((t for t in self.tasks.values() if str(t["project_id"]) == project_id), key=lambda t: int(t["task_id"]))
+        return self.page(rows, page, size)
+
+    @staticmethod
+    def page(rows: list, page: int, size: int) -> FakeResponse:
+        total_pages = max(1, -(-len(rows) // size))
+        response = pbt_page(rows[(page - 1) * size : page * size], page=page, total_pages=total_pages, count=len(rows))
+        response.body["data"]["page_size"] = size
+        return response
+
+
+def reset_pbt_sync_state():
+    """Clear the PBT sync's pause, failure count and the rolling-hour request log: they live in Redis, so a test's
+    rollback does not undo them."""
+    from helpdesk.integrations.external import pbt, pbt_task_sync
+
+    frappe.cache.delete_value([pbt_task_sync.PAUSE_KEY, pbt_task_sync.FAILURES_KEY])
+    frappe.cache.delete(frappe.cache.make_key(pbt.REQUEST_LOG_KEY))
+
+
+def aira_employee(employee_id: str = "EMP1", email: str | None = "employee@example.com", is_active: bool = True):
+    """One record of AIRA HRMS's GET /api/external/employees/ as in AIRA's fictional sample (2026-12-23), including
+    the fields Helpdesk must not keep."""
+    return {
+        "employee_id": employee_id,
+        "full_name": f"Employee {employee_id}",
+        "first_name": "Employee",
+        "last_name": employee_id,
+        "email": email,
+        "phone": "0000000000",
+        "department": "Sample Department",
+        "designation": "Sample Title",
+        "role": "Sample Title",
+        "branch": "Sample Branch",
+        "reporting_manager_employee_id": None,
+        "date_of_joining": "2026-01-01",
+        "employment_type": "Permanent",
+        "is_active": is_active,
+        "exit_date": None if is_active else "2026-06-30",
+        "updated_at": "2026-01-01T10:00:00+05:30",
+    }
+
+
+def aira_directory(rows: list, page_size: int = 100, fail_page: int | None = None, details: dict | None = None):
+    """Handler for mock_external_api answering AIRA's employee list like the documented API: `page_size` per page,
+    sorted by employee_id, inactive rows only with include_inactive=true, a page past the end repeating the last
+    page. `fail_page` answers that page with HTTP 500. The detail endpoint answers with the first row of that id
+    (or `details[id]`, to fake a record that changed in between), 404 for an unknown id."""
+    list_url = "http://hrms.invalid/api/external/employees/"
+
+    def handler(url, params, headers):
+        assert url.startswith(list_url), url
+        if url != list_url:
+            employee_id = url[len(list_url) :].rstrip("/")
+            record = (details or {}).get(employee_id) or next((r for r in rows if r["employee_id"] == employee_id), None)
+            if not record:
+                return FakeResponse({"status": "error", "message": "Employee not found.", "data": {}}, 404)
+            return FakeResponse({"status": "success", "message": "Employee retrieved.", "data": record})
+        page = int(params.get("page", 1))
+        if page == fail_page:
+            return FakeResponse({"status": "error", "message": "Server error", "data": {}}, 500)
+        listed = [r for r in rows if r["is_active"] or params.get("include_inactive") == "true"]
+        listed = sorted(listed, key=lambda r: str(r["employee_id"]))
+        total_pages = max(1, -(-len(listed) // page_size))
+        page = min(page, total_pages)
+        results = listed[(page - 1) * page_size : page * page_size]
+        return FakeResponse(
+            {
+                "status": "success",
+                "message": "Employees retrieved.",
+                "data": {"count": len(listed), "page": page, "page_size": page_size, "total_pages": total_pages, "results": results},
+            }
+        )
+
+    return handler
+
+
+def confirm_aira_link_as(user: str, agent_user: str, employee_id: str, email: str | None = None, rows=()):
+    """Confirm `agent_user`'s AIRA link to `employee_id` through the HD Agent form's action, as `user`, with AIRA mocked
+    to list that active employee with `email` (default: the agent's own email) plus `rows`. Returns the HD Agent."""
+    from helpdesk.api.aira_link import confirm_aira_link
+
+    listed = [aira_employee(employee_id.strip(), email or agent_user), *rows]
+    frappe.set_user(user)
+    try:
+        with mock_external_api(aira_directory(listed)):
+            confirm_aira_link(frappe.db.get_value("HD Agent", {"user": agent_user}), employee_id, verified=1)
+    finally:
+        frappe.set_user("Administrator")
+    return frappe.get_doc("HD Agent", {"user": agent_user})
+
+
+def set_agent_active(user: str, active: bool, as_user: str = "Administrator"):
+    """Set the user's HD Agent active or inactive through a normal save (so its hooks and checks run), acting as
+    `as_user`."""
+    frappe.set_user(as_user)
+    try:
+        agent = frappe.get_doc("HD Agent", {"user": user})
+        agent.is_active = int(active)
+        agent.save()
+    finally:
+        frappe.set_user("Administrator")
+
+
+UNCHANGED = object()
+
+
+def set_agent_aira_link_as(user: str, agent_user: str, status=UNCHANGED, employee_id=UNCHANGED, **values):
+    """Save `agent_user`'s AIRA link (status, employee id and any other `aira_*` fields given) as `user`, through
+    the normal save with its permission checks and task reassignment. Returns the saved HD Agent."""
+    frappe.set_user(user)
+    try:
+        agent = frappe.get_doc("HD Agent", {"user": agent_user})
+        if status is not UNCHANGED:
+            agent.aira_link_status = status
+        if employee_id is not UNCHANGED:
+            agent.aira_employee_id = employee_id
+        agent.update(values)
+        agent.save()
+        return agent
+    finally:
+        frappe.set_user("Administrator")

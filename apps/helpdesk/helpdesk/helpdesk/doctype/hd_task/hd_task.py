@@ -3,9 +3,10 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import add_days, getdate, now_datetime, today
 
+from helpdesk.employee_scope import READ_PTYPES, approved_employee_id, is_restricted_employee
 from helpdesk.integrations.external import hrms, pbt
 from helpdesk.integrations.external.client import ExternalAPIError
-from helpdesk.integrations.external.mapping import map_emails_to_users
+from helpdesk.integrations.external.mapping import map_aira_employee_to_user
 
 # (from_status, to_status). Moving to "Cancelled" is allowed from any status.
 ALLOWED_TRANSITIONS = {
@@ -19,6 +20,8 @@ ALLOWED_TRANSITIONS = {
 CLOSED_STATUSES = ("Completed", "Cancelled")
 MANAGER_ROLES = {"System Manager", "Agent Manager"}
 STATUSES = ("Planned", "In Progress", "In Review", "Completed", "Blocked", "Cancelled")
+PBT_SOURCE = "Project Budgeting"
+LOCAL_SOURCE = "Helpdesk"
 
 
 def is_valid_transition(old: str, new: str) -> bool:
@@ -43,7 +46,7 @@ def allowed_statuses_for(doc, user: str | None = None) -> list[str]:
     """Statuses `user` may move this task to right now. Empty without write access.
     Mirrors HDTask.validate by calling the same helpers; the server still re-checks every change."""
     user = user or frappe.session.user
-    if not frappe.has_permission("HD Task", "write", doc=doc, user=user):
+    if doc.get("pbt_task_id") or not frappe.has_permission("HD Task", "write", doc=doc, user=user):
         return []
     return [
         status
@@ -58,6 +61,8 @@ class HDTask(Document):
         self.set_default_assignee()
 
     def validate(self):
+        self.protect_pbt_task()
+        self.set_source()
         self.validate_assignee_type()
         self.validate_pbt_project()
         self.validate_hrms_employee()
@@ -78,7 +83,16 @@ class HDTask(Document):
         self.notify_assignment_change()
         self.notify_returned_from_review()
 
+    def on_trash(self):
+        self.protect_pbt_task_deletion()
+
     def set_default_assignee(self):
+        # A Project Budgeting task is managed by Helpdesk administrators only (owner decision, 2026-12-28): it is
+        # never given to an agent, whatever AIRA links exist. Its PBT assignee stays recorded in pbt_assignee_*
+        # and hrms_employee_*. Set here, after Frappe has filled in the field's "current user" default on insert.
+        if self.pbt_task_id:
+            self.assigned_to = None
+            return
         # A freelancer has no user account, so the creator must not be recorded as the assignee.
         # An HRMS employee is mapped to a user (or to nobody) in validate_hrms_employee.
         if (
@@ -89,9 +103,27 @@ class HDTask(Document):
         ):
             self.assigned_to = frappe.session.user
 
+    def protect_pbt_task(self):
+        """Project Budgeting owns its tasks: only the sync may create one or change it."""
+        if self.flags.from_pbt_sync:
+            return
+        previous = self.get_doc_before_save()
+        if self.pbt_task_id or (previous and previous.pbt_task_id):
+            frappe.throw(_("This task comes from Project Budgeting. Change it there."))
+
+    def protect_pbt_task_deletion(self):
+        """A task deleted here would come back only when PBT next changes it; a task deleted in PBT is cancelled
+        by the daily check instead, so its comments and files stay."""
+        if self.pbt_task_id and not self.flags.from_pbt_sync:
+            frappe.throw(_("This task comes from Project Budgeting and cannot be deleted here."))
+
+    def set_source(self):
+        self.source = PBT_SOURCE if self.pbt_task_id else LOCAL_SOURCE
+
     def validate_assignee_type(self):
         if self.assignee_type == "Freelancer":
-            if not self.freelancer:
+            # A Project Budgeting freelancer has no HD Task Freelancer record; the name is in pbt_assignee_name.
+            if not self.freelancer and not self.pbt_task_id:
                 frappe.throw(_("Select a freelancer for this task"))
             self.assigned_to = None
             self.department = None
@@ -101,7 +133,10 @@ class HDTask(Document):
             self.freelancer = None
 
     def validate_pbt_project(self):
-        """The id is the reference; name and status are re-read from PBT so a client cannot spoof them."""
+        """The id is the reference; name and status are re-read from PBT so a client cannot spoof them.
+        A synced task takes its project from the task feed, so nothing is looked up."""
+        if self.pbt_task_id:
+            return
         if not self.pbt_project_id:
             self.pbt_project_name = None
             self.pbt_project_status = None
@@ -118,8 +153,11 @@ class HDTask(Document):
         self.pbt_project_status = project["status"]
 
     def validate_hrms_employee(self):
-        """Verify the employee in HRMS and link a Frappe User only through a matching email.
-        An HRMS employee id is never a user id, so an unmapped employee leaves `assigned_to` empty."""
+        """Verify the employee in HRMS (AIRA) and assign the task to the agent with a Confirmed AIRA link to that
+        employee id. An email never links an employee to a user, so an employee without a confirmed link leaves
+        `assigned_to` empty. A synced task is mapped by the sync the same way, through `pbt_assignee_code`."""
+        if self.pbt_task_id:
+            return
         previous = self.get_doc_before_save()
         if (
             self.hrms_employee_id
@@ -144,7 +182,7 @@ class HDTask(Document):
         self.hrms_employee_name = employee["employee_name"]
         self.hrms_department = employee["department"]
         self.hrms_designation = employee["designation"]
-        self.assigned_to = map_emails_to_users([employee["email"]]).get(employee["email"])
+        self.assigned_to = map_aira_employee_to_user(employee["employee_id"])
 
     def pbt_reference_unchanged(self):
         previous = self.get_doc_before_save()
@@ -165,13 +203,15 @@ class HDTask(Document):
             frappe.throw(_("Milestone {0} does not belong to the selected project").format(self.milestone))
 
     def validate_dates(self):
-        if self.start_date and self.due_date:
+        # Dates of a synced task are Project Budgeting's; refusing them would stop the sync.
+        if self.start_date and self.due_date and not self.pbt_task_id:
             if getdate(self.due_date) < getdate(self.start_date):
                 frappe.throw(_("Due Date cannot be earlier than Start Date"))
 
     def validate_status_transition(self):
+        """The workflow is Helpdesk's; a synced task takes whatever status Project Budgeting has."""
         previous = self.get_doc_before_save()
-        if not previous:
+        if not previous or self.pbt_task_id:
             return
 
         old, new = previous.status, self.status
@@ -294,8 +334,8 @@ class HDTask(Document):
         return frappe.utils.get_fullname(frappe.session.user)
 
     def send_notification(self, recipient, subject, content=None):
-        """Best effort: a failed notification must never fail the task operation."""
-        if not recipient or recipient == frappe.session.user:
+        """Best effort: a failed notification must never fail the task operation. The sync sends none."""
+        if not recipient or recipient == frappe.session.user or self.flags.from_pbt_sync:
             return
         try:
             frappe.get_doc(
@@ -339,6 +379,7 @@ class HDTask(Document):
             },
             {"label": "PBT Project", "type": "Data", "key": "pbt_project_name", "width": "minmax(0, 1.8fr)"},
             {"label": "Employee", "type": "Data", "key": "hrms_employee_name", "width": "minmax(0, 1.8fr)"},
+            {"label": "Source", "type": "Select", "key": "source", "width": "minmax(0, 1.4fr)"},
         ]
         rows = [
             "name",
@@ -350,6 +391,7 @@ class HDTask(Document):
             "project",
             "pbt_project_name",
             "hrms_employee_name",
+            "source",
             "modified",
             "creation",
         ]
@@ -395,35 +437,74 @@ class HDTask(Document):
         return rows
 
 
+# Project Budgeting tasks are for super administrators only (owner decision, 2026-12-28): the Administrator user
+# or a System Manager. The Agent Manager role alone never reaches them, nor do their comments, files,
+# assignments or shares. One exception (owner decisions, 2026-12-29): an approved employee reads the Project
+# Budgeting tasks of their own AIRA employee id, never changes them, and may add and see comments and files on them
+# (Helpdesk-only notes; Project Budgeting never sees them).
+PBT_TASK_ROLES = {"System Manager"}
+NOT_A_PBT_TASK = "IFNULL(`tabHD Task`.`pbt_task_id`, '') = ''"
+PBT_TASK_NAMES = "SELECT `name` FROM `tabHD Task` WHERE IFNULL(`pbt_task_id`, '') != ''"
+
+
+def can_access_pbt_tasks(user: str | None = None) -> bool:
+    user = user or frappe.session.user
+    return user == "Administrator" or bool(PBT_TASK_ROLES & set(frappe.get_roles(user)))
+
+
+def is_pbt_task(doc_or_name) -> bool:
+    """Judged by the stored row as well as the document, so clearing the id in memory grants nothing."""
+    if isinstance(doc_or_name, str):
+        name, in_memory = doc_or_name, None
+    else:
+        name, in_memory = doc_or_name.get("name"), doc_or_name.get("pbt_task_id")
+    return bool(in_memory or (name and frappe.db.get_value("HD Task", name, "pbt_task_id")))
+
+
 def permission_query(user):
     if not user:
         user = frappe.session.user
 
     roles = set(frappe.get_roles(user))
-    if "Administrator" == user or MANAGER_ROLES & roles:
+    if can_access_pbt_tasks(user):
         return ""
-    if "Agent" not in roles:
-        return "1=0"
+    if MANAGER_ROLES & roles:
+        return NOT_A_PBT_TASK
 
     escaped = frappe.db.escape(user)
-    return (
-        f"(`tabHD Task`.owner = {escaped} OR `tabHD Task`.assigned_to = {escaped}"
-        f" OR `tabHD Task`.reviewer = {escaped})"
+    own_tasks = (
+        f"({NOT_A_PBT_TASK} AND (`tabHD Task`.owner = {escaped} OR `tabHD Task`.assigned_to = {escaped}"
+        f" OR `tabHD Task`.reviewer = {escaped}))"
     )
+    if is_restricted_employee(user):
+        parts = [own_tasks] if "Agent" in roles else []
+        if employee_id := approved_employee_id(user):
+            parts.append(
+                f"(IFNULL(`tabHD Task`.`pbt_task_id`, '') != ''"
+                f" AND `tabHD Task`.`hrms_employee_id` = {frappe.db.escape(employee_id)})"
+            )
+        return f"({' OR '.join(parts)})" if parts else "1=0"
+    if "Agent" not in roles:
+        return "1=0"
+    return own_tasks
 
 
 def has_permission(doc, user=None, ptype=None):
     if not user:
         user = frappe.session.user
 
+    if can_access_pbt_tasks(user):
+        return True
+    if is_pbt_task(doc):
+        return ptype in READ_PTYPES and is_employees_own_pbt_task(doc, user)
     roles = set(frappe.get_roles(user))
-    if user == "Administrator" or MANAGER_ROLES & roles:
+    if MANAGER_ROLES & roles:
         return True
     if "Agent" not in roles:
         return False
-    # A new document has no owner yet; the role-level create check already passed.
+    # A new document has no owner yet; the role-level create check already passed. Employees do not create tasks.
     if ptype == "create":
-        return True
+        return not is_restricted_employee(user)
 
     # Judge access by what is stored: a pending reassignment in memory must not
     # revoke the current assignee's right to hand the task over.
@@ -435,6 +516,76 @@ def has_permission(doc, user=None, ptype=None):
     return user in (people.owner, people.assigned_to, people.reviewer)
 
 
+def is_employees_own_pbt_task(doc_or_name, user: str | None = None) -> bool:
+    """A Project Budgeting task carrying the approved employee's own AIRA id, judged by the stored row."""
+    if not is_restricted_employee(user):
+        return False
+    employee_id = approved_employee_id(user)
+    name = doc_or_name if isinstance(doc_or_name, str) else doc_or_name.get("name")
+    return bool(employee_id and name and frappe.db.get_value("HD Task", name, "hrms_employee_id") == employee_id)
+
+
+def _not_on_a_pbt_task(table: str, doctype_field: str, name_field: str, hidden: str = PBT_TASK_NAMES) -> str:
+    return (
+        f"NOT (IFNULL(`{table}`.`{doctype_field}`, '') = 'HD Task'"
+        f" AND IFNULL(`{table}`.`{name_field}`, '') IN ({hidden}))"
+    )
+
+
+def _hidden_pbt_tasks(user=None) -> str:
+    """Project Budgeting tasks whose notes `user` may not see: all of them, except an employee's own."""
+    if is_restricted_employee(user) and (employee_id := approved_employee_id(user)):
+        return f"{PBT_TASK_NAMES} AND IFNULL(`hrms_employee_id`, '') != {frappe.db.escape(employee_id)}"
+    return PBT_TASK_NAMES
+
+
+def comment_permission_query(user=None, doctype=None):
+    """Frappe lists comments by readable doctype, not by document; this hides those on PBT tasks."""
+    if can_access_pbt_tasks(user):
+        return ""
+    return _not_on_a_pbt_task("tabComment", "reference_doctype", "reference_name", _hidden_pbt_tasks(user))
+
+
+def file_permission_query(user=None, doctype=None):
+    """Frappe lists files by readable doctype, not by document; this hides those on PBT tasks."""
+    if can_access_pbt_tasks(user):
+        return ""
+    return _not_on_a_pbt_task("tabFile", "attached_to_doctype", "attached_to_name", _hidden_pbt_tasks(user))
+
+
+def file_has_permission(doc, ptype=None, user=None, debug=False):
+    """Frappe lets a file's uploader open it whatever the document; on a PBT task only super admins may, and the
+    employee whose task it is."""
+    if doc.get("attached_to_doctype") != "HD Task" or can_access_pbt_tasks(user):
+        return True
+    task = doc.get("attached_to_name") or ""
+    return not is_pbt_task(task) or is_employees_own_pbt_task(task, user)
+
+
+def can_add_notes(doc, user=None) -> bool:
+    """Comments and files on a task: anyone who may edit it, a super admin, or (on a Project Budgeting task) the
+    employee whose task it is. Notes never change the task itself."""
+    if not doc.pbt_task_id:
+        return bool(doc.has_permission("write", user=user))
+    return can_access_pbt_tasks(user) or is_employees_own_pbt_task(doc, user)
+
+
+def refuse_pbt_task_assignment(doc, method=None):
+    """Desk's Assign To: a PBT task stays unassigned, whoever asks (Administrator included)."""
+    if doc.reference_type == "HD Task" and doc.reference_name and is_pbt_task(doc.reference_name):
+        frappe.throw(
+            _("Tasks from Project Budgeting cannot be assigned in Helpdesk."), frappe.PermissionError
+        )
+
+
+def refuse_pbt_task_share(doc, method=None):
+    """Sharing would hand a PBT task to someone who is not a super admin, whoever asks."""
+    if doc.share_doctype == "HD Task" and doc.share_name and is_pbt_task(doc.share_name):
+        frappe.throw(
+            _("Tasks from Project Budgeting cannot be shared in Helpdesk."), frappe.PermissionError
+        )
+
+
 def notify_overdue_tasks():
     """Daily scheduler job; one notification per task per due date."""
     names = frappe.get_all(
@@ -443,6 +594,8 @@ def notify_overdue_tasks():
             "due_date": ["between", ["1900-01-01", add_days(today(), -1)]],
             "status": ["not in", CLOSED_STATUSES],
             "assigned_to": ["is", "set"],
+            # Project Budgeting tracks its own deadlines; no reminder for synced tasks.
+            "pbt_task_id": ["is", "not set"],
         },
         pluck="name",
     )

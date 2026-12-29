@@ -13,7 +13,7 @@
           >
         </div>
       </template>
-      <template #right-header v-if="!isCustomerPortal">
+      <template #right-header v-if="!isCustomerPortal && !authStore.isRestrictedEmployee">
         <!-- Default Buttons -->
         <div class="flex gap-2" v-if="!editable && !article.loading">
           <Button
@@ -130,7 +130,7 @@
               <div class="flex gap-1 items-start justify-between">
                 <Dropdown
                   :options="articleActions"
-                  v-if="!editable && !isCustomerPortal"
+                  v-if="!editable && !isCustomerPortal && !authStore.isRestrictedEmployee"
                   @update:open="
                     (open) => open && (isConfirmingDeleteArticle = false)
                   "
@@ -360,7 +360,7 @@ const route = useRoute();
 const authStore = useAuthStore();
 
 const editorRef = ref(null);
-const editable = ref(route.query.isEdit ?? false);
+const editable = ref(!authStore.isRestrictedEmployee && (route.query.isEdit ?? false));
 const likes = ref(0);
 const dislikes = ref(0);
 const views = ref(0);

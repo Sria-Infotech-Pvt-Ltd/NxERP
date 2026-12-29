@@ -1,0 +1,129 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:user",
+ "creation": "2026-12-29 14:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "description": "An employee's access to their own Project Budgeting tasks in Helpdesk. Changed only through the Employee Requests screen (helpdesk.api.employee_access).",
+ "field_order": [
+  "user",
+  "full_name",
+  "status",
+  "column_break_1",
+  "aira_match",
+  "aira_employee_id",
+  "aira_employee_name",
+  "checked_on",
+  "decision_section",
+  "decided_by",
+  "decided_on",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "User",
+   "reqd": 1,
+   "unique": 1,
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "full_name",
+   "fieldtype": "Data",
+   "label": "Full Name",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "options": "Waiting for first login\nWaiting for approval\nApproved\nRejected",
+   "default": "Waiting for first login",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "aira_match",
+   "fieldtype": "Select",
+   "label": "AIRA Email Check",
+   "options": "\nMatched\nNot matched\nCheck failed",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "aira_employee_id",
+   "fieldtype": "Data",
+   "label": "AIRA Employee ID",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "aira_employee_name",
+   "fieldtype": "Data",
+   "label": "AIRA Employee Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "checked_on",
+   "fieldtype": "Datetime",
+   "label": "AIRA Checked On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "decision_section",
+   "fieldtype": "Section Break",
+   "label": "Decision"
+  },
+  {
+   "fieldname": "decided_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Decided By",
+   "read_only": 1
+  },
+  {
+   "fieldname": "decided_on",
+   "fieldtype": "Datetime",
+   "label": "Decided On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-29 14:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Helpdesk",
+ "name": "HD Employee Access",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "System Manager"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "full_name",
+ "track_changes": 1
+}

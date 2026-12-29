@@ -18,6 +18,7 @@
     </ul>
 
     <form
+      v-if="task.permissions?.comment !== false"
       class="sticky bottom-0 shrink-0 border-t border-outline-gray-1 bg-surface-white"
       @submit.prevent="post"
     >

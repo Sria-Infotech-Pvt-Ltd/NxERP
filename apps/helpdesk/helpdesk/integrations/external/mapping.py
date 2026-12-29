@@ -1,17 +1,26 @@
 import frappe
 
 
-def map_emails_to_users(emails: list[str]) -> dict[str, str]:
-    """{email: user name} for emails that match an existing, enabled Frappe User.
+def map_aira_employees_to_users(employee_ids: list[str]) -> dict[str, str]:
+    """{AIRA employee id: user} for each id that an Agent Manager confirmed on an active Help Desk agent whose user
+    is enabled.
 
-    The only link between an HRMS employee and a Frappe User is a matching email address;
-    an HRMS employee id is never treated as a user id, and no user is ever created here."""
-    emails = list({e.lower() for e in emails if e})
-    if not emails:
+    This is the only link between an AIRA (HRMS) employee and a Help Desk user. It is never guessed from an
+    email or a name, and a suggested, paused or unconfirmed id links nobody."""
+    employee_ids = list({e for e in employee_ids if e})
+    if not employee_ids:
         return {}
-    rows = frappe.get_all(
-        "User",
-        filters={"email": ["in", emails], "enabled": 1},
-        fields=["name", "email"],
+    agents = frappe.get_all(
+        "HD Agent",
+        filters={"aira_employee_id": ["in", employee_ids], "aira_link_status": "Confirmed", "is_active": 1},
+        fields=["aira_employee_id", "user"],
     )
-    return {row.email.lower(): row.name for row in rows}
+    enabled = set(
+        frappe.get_all("User", filters={"name": ["in", [a.user for a in agents] or [""]], "enabled": 1}, pluck="name")
+    )
+    return {a.aira_employee_id: a.user for a in agents if a.user in enabled}
+
+
+def map_aira_employee_to_user(employee_id: str | None) -> str | None:
+    """The user of the active agent with a Confirmed AIRA link to `employee_id`, else None."""
+    return map_aira_employees_to_users([employee_id]).get(employee_id) if employee_id else None

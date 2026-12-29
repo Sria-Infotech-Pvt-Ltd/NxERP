@@ -34,23 +34,35 @@ def get_setting(name: str) -> str:
     return (os.environ.get(name) or frappe.conf.get(name) or "").strip()
 
 
-def get_json(service: str, base_url_name: str, key_name: str, path: str, params: dict | None = None):
+def get_json(
+    service: str,
+    base_url_name: str,
+    key_name: str,
+    path: str,
+    params: dict | None = None,
+    before_attempt=None,
+):
     """GET `path` from an external API and return the decoded JSON body.
 
     Each service passes its own variable names, so the two integrations never share a
-    key. One retry is made on HTTP 429 when the server asks for a short wait."""
+    key. One retry is made on HTTP 429 when the server asks for a short wait. Redirects are never followed: requests
+    would resend the X-API-Key header to the new address, so a 3xx answer is refused as an error instead.
+    `before_attempt()` runs before every HTTP attempt (retries included) and may raise to prevent it."""
     base_url = get_setting(base_url_name).rstrip("/")
     api_key = get_setting(key_name)
     if not base_url or not api_key:
         raise ExternalAPIError(_("{0} integration is not configured").format(service))
 
     for attempt in (1, 2):
+        if before_attempt:
+            before_attempt()
         try:
             response = requests.get(
                 f"{base_url}{path}",
                 params={k: v for k, v in (params or {}).items() if v not in (None, "")},
                 headers={"X-API-Key": api_key, "Accept": "application/json"},
                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+                allow_redirects=False,
                 # verify stays at the requests default (certificate checking on)
             )
         except requests.exceptions.Timeout:
@@ -73,6 +85,11 @@ def get_json(service: str, base_url_name: str, key_name: str, path: str, params:
             )
         break
 
+    if 300 <= response.status_code < 400:
+        # The Location header is not shown: it is the upstream's text and could name any address.
+        raise ExternalAPIError(
+            _("{0} answered with an unexpected redirect").format(service), status=response.status_code
+        )
     if response.status_code in (401, 403):
         raise ExternalAPIError(_("{0} rejected the configured API key").format(service), status=response.status_code)
     if response.status_code == 400:

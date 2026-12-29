@@ -58,7 +58,7 @@
       </ol>
     </div>
 
-    <TaskActivityComposer :key="task.name" :task="task" @updated="(t) => emit('updated', t)" />
+    <TaskActivityComposer v-if="task.permissions?.comment !== false" :key="task.name" :task="task" @updated="(t) => emit('updated', t)" />
   </div>
 </template>
 

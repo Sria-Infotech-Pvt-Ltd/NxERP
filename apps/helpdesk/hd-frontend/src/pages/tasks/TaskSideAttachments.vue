@@ -2,9 +2,9 @@
   <Section :label="__('Attachments')" v-model:opened="opened">
     <template #actions>
       <FileUploader
-        v-if="task.permissions.write"
+        v-if="task.permissions.attach"
         class="ms-auto"
-        :upload-args="{ doctype: 'HD Task', docname: task.name, private: true }"
+        :upload-args="uploadArgs"
         @success="emit('changed')"
       >
         <template #default="{ openFileSelector, uploading }">
@@ -37,7 +37,7 @@
             >{{ file.file_name }}</a
           >
           <button
-            v-if="task.permissions.write"
+            v-if="task.permissions.remove_files ?? task.permissions.attach"
             type="button"
             class="grid size-5 shrink-0 place-items-center rounded-4 text-ink-gray-5 hover:bg-surface-gray-3 hover:text-ink-gray-8 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-gray-3"
             :aria-label="__('Remove {0}', [file.file_name])"
@@ -57,12 +57,24 @@
 import Section from "@/components/Section.vue";
 import { __ } from "@/translation";
 import { Button, createResource, FileUploader, toast, Tooltip } from "frappe-ui";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import LucidePlus from "~icons/lucide/plus";
 import LucideX from "~icons/lucide/x";
 import type { TaskDetail } from "./taskMeta";
 
-defineProps<{ task: TaskDetail }>();
+const props = defineProps<{ task: TaskDetail }>();
+// A Project Budgeting task takes files through Helpdesk's own note upload (helpdesk.api.task.upload_note_file):
+// the employee whose task it is may add files there without edit rights on the task.
+const uploadArgs = computed(() =>
+  props.task.pbt_task_id
+    ? {
+        doctype: "HD Task",
+        docname: props.task.name,
+        private: true,
+        upload_endpoint: "/api/method/helpdesk.api.task.upload_note_file",
+      }
+    : { doctype: "HD Task", docname: props.task.name, private: true }
+);
 const emit = defineEmits<{ changed: [] }>();
 const opened = defineModel<boolean>("opened", { default: true });
 

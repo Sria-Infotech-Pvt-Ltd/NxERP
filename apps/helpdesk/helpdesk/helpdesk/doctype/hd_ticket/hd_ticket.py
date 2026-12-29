@@ -19,6 +19,7 @@ from pypika.queries import Query
 from pypika.terms import Criterion
 
 from helpdesk.consts import SERVER_COMPUTED_FIELDS
+from helpdesk.employee_scope import is_restricted_employee
 from helpdesk.helpdesk.doctype.hd_settings.helpers import (
     get_default_email_content,
     is_email_content_empty,
@@ -1326,10 +1327,13 @@ class HDTicket(Document, CustomerEditController):
 # Check if `user` has access to this specific ticket (`doc`). This implements extra
 # permission checks which is not possible with standard permission system. This function
 # is being called from hooks. `doc` is the ticket to check against
-def has_permission(doc, user=None):
+def has_permission(doc, user=None, ptype=None):
     user = user or frappe.session.user
     if is_ticket_admin(user):
         return True
+    if is_restricted_employee(user):
+        # An employee works only on tickets assigned to them (owner decision, 2026-12-29); they do not create tickets.
+        return ptype != "create" and _assigned_to(doc, user)
     if user in (doc.contact, doc.raised_by, doc.owner):
         return True
     if _is_customer_manager(doc.customer, user):
@@ -1379,9 +1383,28 @@ def permission_query(user: str | None = None):
     user = user or frappe.session.user
     if is_ticket_admin(user):
         return
+    if is_restricted_employee(user):
+        return _assigned_query(user)
     if not is_agent(user):
         return _customer_query(user)
     return _agent_query(user)
+
+
+def _assigned_query(user: str) -> str:
+    """Tickets whose assignees include `user`, matched exactly (JSON_SEARCH would treat _ and % as wildcards)."""
+    return "JSON_CONTAINS(IFNULL(NULLIF(`tabHD Ticket`._assign, ''), '[]'), JSON_QUOTE({u}))".format(
+        u=frappe.db.escape(user)
+    )
+
+
+def _assigned_to(doc, user: str) -> bool:
+    """Judged by the stored assignees, so assigning oneself in memory grants nothing."""
+    name = doc.get("name")
+    stored = frappe.db.get_value("HD Ticket", name, "_assign") if name else None
+    try:
+        return user in json.loads(stored or "[]")
+    except (ValueError, TypeError):
+        return False
 
 
 def _customer_query(user: str) -> str:

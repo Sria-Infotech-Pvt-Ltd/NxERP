@@ -58,6 +58,14 @@ export const agentPortalSidebarOptions = [
   },
 ];
 
+export const employeePortalSidebarOptions = [
+  {
+    label: __("My Tasks"),
+    icon: LucideListChecks,
+    to: "MyTasks",
+  },
+];
+
 export const customerPortalSidebarOptions = [
   {
     label: __("Tickets"),

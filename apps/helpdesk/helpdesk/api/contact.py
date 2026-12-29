@@ -5,6 +5,7 @@ from frappe.core.api.user_invitation import invite_by_email
 from frappe.desk.reportview import delete_bulk
 from frappe.utils import validate_phone_number_with_country_code
 
+from helpdesk.employee_scope import refuse_restricted_employee
 from helpdesk.utils import get_country_from_timezone, get_customers
 
 
@@ -38,6 +39,7 @@ def search_contacts(
 
 @frappe.whitelist()
 def delete_contact(name: str, delete_tickets: bool = False):
+    refuse_restricted_employee()
     frappe.has_permission("Contact", "delete", throw=True)
 
     tickets = frappe.get_list("HD Ticket", filters={"contact": name}, pluck="name")
@@ -75,6 +77,7 @@ def unlink_from_customers(name: str):
 
 @frappe.whitelist()
 def create_contact(doc: dict, invite: bool = False) -> str:
+    refuse_restricted_employee()  # Contacts are read-only for employees
     frappe.has_permission("Contact", "create", throw=True)
     phone = doc.get("phone")
     if phone:
@@ -115,6 +118,7 @@ def create_contact(doc: dict, invite: bool = False) -> str:
 
 @frappe.whitelist(methods=["POST"])
 def edit_contact(name: str, doc: dict):
+    refuse_restricted_employee()
     frappe.has_permission("Contact", "write", throw=True)
     contact_doc = frappe.get_doc("Contact", name)
 

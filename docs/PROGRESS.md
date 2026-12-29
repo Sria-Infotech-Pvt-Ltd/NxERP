@@ -11,6 +11,306 @@ Resume point for the next session. Update this file in every PR that changes pha
 | 3: Unified login, launcher, routing | **Complete locally and browser-verified (55/55); not pushed, no PR** |
 | 4: Helpdesk parity, CI/CD, release readiness, acceptance | **Built locally; nothing ran on GitHub; see `docs/acceptance/acceptance-report.md`** (9 BLOCKED-NEEDS-OWNER, most others PARTIAL) |
 
+## Project Budgeting tasks in the Helpdesk task list (2026-12-21)
+
+Owner requirement: tasks created in Project Budgeting appear in the Helpdesk task list; managers see all, an employee only
+their own. DECISION (owner, 2026-12-21): one-way copy from PBT's `GET /tasks/` change feed every 5 minutes, read-only in
+Helpdesk, employee matched through a new **AIRA Employee ID** on HD Agent, `needs_attention` → Blocked, comments and files
+allowed, no overdue reminders, no deletion check. Off unless site setting `PBT_TASK_SYNC` = 1. Spec: `apps/helpdesk/docs/tasks.md`
+("Project Budgeting task sync"). Changed: `pbt.py`, new `pbt_task_sync.py`, `mapping.py`, `hd_task.py` / `.json` (new fields),
+`hd_agent.json`, `api/task.py`, `hooks.py`, `TaskPage.vue`, `TaskSideAttachments.vue`, `taskMeta.ts`, `test_utils.py`, new `api/test_pbt_task_sync.py`.
+FACT (2026-12-21, isolated throwaway containers: image 0.0.1-228d56e3cc45 with the repo's apps/helpdesk mounted read-only,
+own MariaDB 11.8 and Redis, temporary site; all removed afterwards): `test_pbt_task_sync` 21/21, `test_task` 98/98,
+`test_task_integrations` 56/56 pass, none skipped. The first run found a real bug (an unmatched employee's task got the
+`assigned_to` field's "current user" default, Administrator); fixed by deriving the assignee in `HDTask.set_default_assignee`.
+Two `test_task` expectations were updated for the new Source column and quick filter.
+FACT (2026-12-21, local preview on hd.example.test, owner-approved): backups first (scratchpad hd-step2-backup, -backup2); the
+8 backend files copied into `nxerp-hd-backend-1` only and verified; frontend built in a throwaway container from the image;
+`bench migrate` on hd only (11 HD Task fields + `aira_employee_id`, unique index on `pbt_task_id`); the new Scheduled Job Type
+`pbt_task_sync.sync_tasks` set **stopped** (the scheduler and worker still run the image code); the 50 other jobs unchanged;
+only the backend restarted. `PBT_TASK_SYNC` not set. Preview tasks kept for the owner: TASK-0001 "[Preview] Helpdesk task",
+TASK-0002 "[Preview] Project Budgeting task" (made from a fake feed through `run_sync`, no network). Chrome: Source column and
+filter, read-only notice, no status or cancel actions, edits refused (422/417 "This task comes from Project Budgeting"),
+comment and attachment work on TASK-0002, TASK-0001 editable; no other console or network errors; no backend, worker or
+scheduler errors; Error Log empty. NOT RUN: anything against the live PBT server. AT DEPLOYMENT: un-stop the job. The employee
+"my tasks" endpoint the owner will send later is not used yet.
+
+### Phase 3: security, AIRA matching, deleted tasks, rate limits (2026-12-22)
+
+PBT's handoff document and answers (2026-12-22) are recorded as the contract in the spec. DECISION (owner, 2026-12-22):
+tasks deleted in PBT become Cancelled ("Removed from Project Budgeting"), never deleted; unmatched and freelancer tasks are
+kept for managers only; AIRA IDs are matched automatically by email, managers alone may correct them, and a manual
+correction is never overwritten. The "employee tasks" endpoint (`/tasks/?assignee_code=`) is not needed: the central feed
+plus Helpdesk permissions already give each employee their own tasks.
+Implemented (repo only): `aira_mapping.py` (new, hourly match), `hrms.get_employee_directory`, `pbt.get_project_tasks_page`,
+`pbt_task_sync.py` rewritten (stored `{since, page}` cursor for inclusive paging, daily check `reconcile_tasks`, reassignment,
+hourly request budget, pauses on 401/429/5xx, task link `/task-management?taskId=`), `hd_agent.py` (`protect_aira_mapping`,
+`reassign_pbt_tasks`) and `.json` (`aira_mapping_source`, `aira_mapped_on`), `hd_task.py` (`protect_pbt_task_deletion`) and
+`.json` (`pbt_removed_on`, subject length 255), `api/task.py` (delete false and task link for synced tasks), `hooks.py`
+(daily_long reconciliation, hourly AIRA match), `TaskPage.vue` / `taskMeta.ts` (link text, removed notice), `test_utils.py`
+helpers, new `api/test_aira_employee_mapping.py`, more tests in `api/test_pbt_task_sync.py`; spec rewritten.
+FACT (2026-12-22, isolated throwaway containers suffixed pbtp31222145801, same recipe as Step 1, all PBT/AIRA calls mocked):
+`test_pbt_task_sync` 41/41, `test_aira_employee_mapping` 14/14, `test_task` 98/98, `test_task_integrations` 56/56,
+`test_hd_agent` 22/22, `test_hd_saved_reply` 32/32, `test_hd_saved_reply_actions` 17/17, `tests.api.test_article` 11/11,
+`tests.api.test_doc_fields` 10/10, `tests.test_core_comments` 22+6, `tests.test_manager_mentions` 3/3; none skipped.
+`test_hd_ticket`: 102 pass, 35 errors, all `ModuleNotFoundError: No module named 'freezegun'` (the image has no freezegun;
+not related to this change). The tests found a real bug: `frappe.db.set_default` clears the whole site cache, which wiped
+the pause and the request counter on every page; the cursor is now written to `DefaultValue` without clearing caches.
+NOT RUN: the frontend build (two small template/type changes), anything on the local hd preview (it still runs the
+2026-12-21 code; TASK-0001 / TASK-0002 untouched), anything against the real PBT or AIRA servers.
+AT DEPLOYMENT (in addition to the above): migrate (new HD Agent fields, `pbt_removed_on`, subject 255); the scheduler and
+worker must run the new image; set `PBT_API_*`, `HRMS_API_*` (a key from the AIRA team) and only then `PBT_TASK_SYNC` = 1;
+run the AIRA match once and review unmatched agents; to delete the preview task TASK-0002 after this code is deployed, the
+deletion protection must be bypassed deliberately (`flags.from_pbt_sync`) by an administrator.
+
+### Phase 3 review fixes (2026-12-22)
+
+Implemented (repo only): `HDAgent.protect_active_flag` (only managers/Administrator activate or deactivate an existing
+agent); one rolling-hour limiter for **every** PBT request (`pbt.request` → `pbt.reserve_request`, atomic Redis Lua,
+retries counted through a new `before_attempt` hook in `client.get_json`; 1,100 total, 900 for scheduled jobs, so staff
+project lookups are counted and keep ≥ 200); the old clock-hour counter removed; project-task rows that lack documented
+fields (`pbt.TASK_FIELDS`) or a newer `updated_at` never overwrite a stored task. Worst case per rolling hour: jobs 900,
+everything 1,100 (< 1,200). freezegun: a Frappe dev dependency (`~=1.5.5`); the repo's dev stack and CI already run
+`bench setup requirements --dev`, only the ad-hoc image-based test recipe lacked it, so no repo change.
+FACT (2026-12-22, throwaway containers suffixed pbtp3r1222153346 with freezegun 1.5.5, all PBT/AIRA calls mocked): full
+`run-tests --app helpdesk` 834 tests: 792 pass, 0 failing on Helpdesk logic, 42 BLOCKED in `test_erpnext_integration`
+(41) and `test_erpnext_hd_settings` (1): `Customer` DocType missing because the throwaway site has no ERPNext. Among the
+passes: `test_hd_ticket` 137/137 (previously 35 blocked by freezegun), `test_pbt_task_sync` 47/47, `test_aira_employee_mapping`
+16/16, `test_hd_agent` 22/22. Throwaway resources removed; Docker containers, volumes and networks identical to before;
+staged changes byte-identical; local hd preview untouched (TASK-0001 / TASK-0002 present).
+
+### Phase 4: local Helpdesk preview updated (2026-12-22)
+
+FACT: the 12 Phase 3 runtime files were copied into `nxerp-hd-backend-1` and `nxerp-hd-queue-worker-1` (byte-identical
+to the repo), the frontend was rebuilt in a throwaway container and copied into the backend, and `hd.example.test` was
+migrated. Only the hd backend and queue worker were restarted; the scheduler was not changed. All three PBT/AIRA
+Scheduled Job Types (`sync_tasks`, `reconcile_tasks`, `sync_aira_employee_ids`) are **stopped** and have never run.
+No PBT/HRMS URL, key or `PBT_TASK_SYNC` is configured. Browser check (Playwright, system Chrome): PB task read-only
+(edit, status, set_value, delete refused), local task editable, an agent cannot change their own active flag or
+AIRA ID, a manager can, the AIRA fields show on the HD Agent form, and the "Open in Project Budgeting" link is absent
+because no PB URL is set. TASK-0001/TASK-0002 kept (comments and attachment intact). Backups are in the session
+scratchpad only (not durable). The scheduler container still has the image's code (it only enqueues by method name).
+
+### AIRA contract update (2026-12-23, repo only)
+
+AIRA confirmed its employee API (fictional sample; no real key or response yet). `hrms.get_employee_directory` now sends
+`include_inactive=true`, reads `data.results` / `data.total_pages`, keeps only `employee_id`, `email`, `is_active` (one
+row per id) and treats `"status": "error"` as a failure; field guesses removed. `aira_mapping.run_matching` refreshes
+ids every run (AIRA ids can be corrected), clears a mapping only on evidence (agent or employee inactive, id now listed
+for another email), keeps an id missing from the list for 2 runs and clears it on the 3rd (DefaultValue
+`hd_aira_missing_runs`), releases moving ids before setting (swaps), and counts manual ids AIRA no longer backs as
+`manual_review`. FACT (2026-12-23, throwaway containers airac1223122144, all calls mocked): `test_aira_employee_mapping`
+25/25 (9 new), `test_task_integrations` 56/56, `test_pbt_task_sync` 47/47, `test_hd_agent` 22/22, `test_task` 98/98.
+Local preview not updated (still the 2026-12-22 code). Open: PB's reply mentions a Helpdesk endpoint
+`helpdesk.api.pbt_inbound.get_tasks` that does not exist (the agreed design is one-way, PB → Helpdesk).
+
+### AIRA safeguards (2026-12-23, repo only)
+
+`hrms.get_employees` (task-form Employee list) caches a complete, non-empty list in Redis for 300 s (read from Redis,
+not Frappe's per-request copy); failed, page-capped or empty reads are never cached; the hourly match never uses the
+cache. `aira_mapping.run_matching` changes nothing on a successful empty list (`empty_list`, logged by the hourly job).
+Email changes in AIRA stay privacy-first (mapping cleared, manager review). `pbt.clean_description` comment corrected;
+host-generated `__pycache__` removed. FACT (2026-12-23, throwaway containers airas1223125325, all calls mocked):
+`test_aira_employee_mapping` 29/29, `test_task_integrations` 65/65, `test_pbt_task_sync` 47/47, `test_hd_agent` 22/22,
+`test_task` 98/98. Full `run-tests --app helpdesk` 856 tests: 810 pass; 42 BLOCKED (ERPNext `Customer` DocType absent:
+`test_erpnext_integration` 41, `test_erpnext_hd_settings` 1); 4 `test_hd_customer` errors were Frappe's user-creation
+throttle (60 users/hour) on the reused throwaway site; with `throttle_user_limit` raised there, `test_hd_customer` 27/27.
+Local preview not updated.
+
+### AIRA review counts and connection check (2026-12-23, repo only)
+
+B: `aira_mapping.run_matching` counts `unmatched_active` (active, not manually mapped agents left without an id; agents
+kept for a missing run excluded); `report_review_counts` logs unmatched_active / ambiguous / conflicts / manual_review
+as counts only, once per change (DefaultValue `hd_aira_review_counts`). No mapping or permission changes. C: new
+`aira_connection_check.check_aira` (bench execute only, not whitelisted, not scheduled): one GET page_size=1, no retry,
+no redirects, returns HTTP status, status word, paging numbers and field names only; nothing logged, cached or stored.
+Not run against AIRA. Change A (email-change policy) deliberately not done: waiting for AIRA to confirm whether
+employee_id is permanent (their two replies conflict). FACT (2026-12-23, throwaway containers airab1223154759, all
+calls mocked): `test_aira_employee_mapping` 40/40 (11 new); full `run-tests --app helpdesk` 867 tests: 825 pass, 42
+BLOCKED (ERPNext `Customer` DocType absent). Local preview not updated.
+
+### Redirect refusal and preview update (2026-12-23)
+
+`client.get_json` (every PBT and AIRA call) now sends `allow_redirects=False` and refuses any 3xx as "<service>
+answered with an unexpected redirect" (status kept, Location not shown, no retry; 429 retry unchanged; PBT jobs back
+off). NXDESK shared-data clients untouched. FACT (throwaway containers redir1223161323, all calls mocked):
+`test_task_integrations` 69/69 (4 new redirect tests), `test_pbt_task_sync` 47/47, `test_aira_employee_mapping` 40/40;
+full suite 871 tests: 829 pass, 42 BLOCKED (ERPNext absent; `throttle_user_limit` raised on that throwaway site only).
+Local preview updated (backend + worker: `client.py`, `aira_mapping.py`, new `aira_connection_check.py`; restarted, no
+migration): files identical to repo, backend healthy, logs clean, counts-only review log verified by a rolled-back dry
+run with a fictional AIRA list, connection check present but not run, jobs stopped, TASK-0001/0002 intact.
+
+### Employee notes, cleaner screens, automatic sync, AIRA Employees screen (2026-12-29, owner-approved)
+
+- Employees may add and see comments and files on their own Project Budgeting tasks (Helpdesk-only notes; the task
+  stays read-only; no emails, no file removal). Files go through `helpdesk.api.task.upload_note_file`.
+- Screens: employees no longer see Create on Contacts/Customers, nor Knowledge Base selection/category actions
+  (Share kept).
+- Automatic sync ON (owner decision): site config `PBT_TASK_SYNC=1`; Scheduled Job Types `sync_tasks` (every 5 min)
+  and `reconcile_tasks` (daily) un-stopped; `sync_aira_employee_ids` stays stopped. First automatic run 18:02, no
+  errors.
+- New Settings → AIRA Employees (Super Admin only): every active AIRA employee with Helpdesk account state and
+  synced task count; one cached read-only AIRA call; nothing created.
+- Tests: 28 employee tests; full suite 960, 918 pass, 42 need ERPNext. Throwaway HTTP 13/13 for the new parts.
+  Preview: backup 20261229_175356, rolled-back checks 7/7, images `...:employee4-20261229`
+  (rollback `...:employee3-20261229`).
+
+### Employees work in the agent screens, limited to their own work (2026-12-29, owner-approved)
+
+- Owner decision: same menu as admin (Dashboard, Tickets, Knowledge Base, Customers, Contacts, Tasks), but each
+  employee sees only their own work. Settings hidden. Employees appear in the ticket "Assign to" list and can reply
+  on tickets assigned to them.
+- On approval (AIRA match or Super Admin) Helpdesk switches on an HD Agent record + Agent role; on rejection/removal it
+  switches them off (never deleted). Employees approved earlier get this at their next login (no AIRA call).
+- Server rules (new `helpdesk/employee_scope.py`): tickets only assigned to them (exact JSON match), no ticket
+  creation; tasks = own Helpdesk tasks + own Project Budgeting tasks read-only (no comments/files/emails on those);
+  no task creation and no AIRA/PB lookups; Knowledge Base, Contacts, Customers read-only; dashboard only their own.
+- Tests: 26 employee tests; full suite 958, 916 pass, 42 need ERPNext (baseline). Throwaway HTTP check through the
+  NXERP gate 38/38 + own dashboard. Preview: backup 20261229_170059, rolled-back checks 16/16, data unchanged,
+  images `...:employee3-20261229` (rollback `...:employee2-20261229`). Jobs and sync still off.
+- Not hidden in the screens yet (server refuses with an error): some edit buttons on contacts, customers and
+  knowledge-base category menus.
+
+### Employees see their own Project Budgeting tasks (2026-12-29, owner-approved)
+
+- Employees use "Sign up" on the normal login page (owner decision: no separate page; Helpdesk overrides
+  `frappe.core.doctype.user.user.sign_up`). Frappe emails a set-password link (the confirmation step).
+- At first login Helpdesk reads AIRA once (read-only) and compares the email: one active match = approved
+  automatically; otherwise the request waits for the Super Admin.
+- Super Admin: Helpdesk Settings → Employee Requests. Approve by choosing the AIRA employee ID (from synced tasks, no
+  AIRA call) or reject / remove access.
+- Employees (role HD Employee, no desk access) see only their own synced tasks, read-only, at `/helpdesk/my-tasks`.
+  No tickets, no agent pages, no comments or attachments (owner to decide later).
+- New: doctype HD Employee Access, role HD Employee (patch `add_hd_employee_role`), `api/employee_access.py`,
+  `integrations/external/employee_access.py`, `on_session_creation` hook, nxerp registry portal role, frontend pages.
+- Tests: 16 new unit tests; full suite 948, 906 pass, 42 need ERPNext (baseline). Throwaway HTTP flow passed.
+- Preview: backup 20261229_132306; migrate added only the role, the table and the patch record; tasks unchanged;
+  rolled-back flow check 24/24 with a fake AIRA; images `...:employee-20261229` (rollback `...:superadmin-20261229`).
+  Jobs and sync still off.
+- Same day: `/employee-signup` removed; login-page sign-up tested (17 unit tests, HTTP in throwaway); preview images
+  `...:employee2-20261229`. New Project Budgeting tasks arrive only when a sync runs (sync jobs are stopped).
+- 2026-12-29 (owner-approved): one manual Project Budgeting sync on the preview: 1 request, 1 task created
+  (TASK-0006, unassigned), 0 failed. Jobs and PBT_TASK_SYNC still off.
+- Known: `/desk` returns 500 for any website user on this stack (pre-existing, also HD Customers).
+
+### Project Budgeting tasks: Super Admin only (2026-12-29, owner decision)
+
+DECISION (owner): only the Administrator user and System Managers reach synced Project Budgeting tasks; the Agent
+Manager role alone never does. Desk Assign To and sharing are refused for synced tasks for everyone. Helpdesk's own
+tasks keep their rules. Synced tasks stay unassigned and read-only.
+FACT, code (Helpdesk, uncommitted): `hd_task.py` (`can_access_pbt_tasks`, `is_pbt_task`, HD Task list and document
+rules, Comment and File list rules, `file_has_permission`, ToDo and DocShare guards); `hooks.py` (those hooks plus
+`override_doctype_class` File); new `overrides/file.py` (Frappe's private-file download skips has_permission hooks
+and lets an uploader through); tests: 7 new in `test_pbt_task_sync.py`, 4 updated to the new rule.
+FACT, tests: throwaway full suite 932, 890 pass, 42 need ERPNext (same as before); real HTTP 98/98 per role.
+FACT, preview: backup 20261229_105700; images `...:superadmin-20261229` (rollback `...:airanoop-20261228`);
+temporary users in one rolled-back transaction 82/82; HTTP as Administrator and Guest 12/12; data identical to
+the snapshot before rollout. No migrate, no AIRA or PB calls, jobs and sync still off.
+FACT: on a site with `nxerp` installed, a System Manager also needs Helpdesk staff access ("NXERP Access:
+Helpdesk", Agent or Agent Manager), by the platform app gate (ADR-003); the Helpdesk task pages need an agent record.
+
+### Project Budgeting tasks managed by Helpdesk administrators only (2026-12-28, owner decision)
+
+DECISION (owner): no HD Agent accounts or AIRA linking for employees; administrators manage every synced task.
+Changed (repo, uncommitted): `hd_task.py` `set_default_assignee` leaves `assigned_to` empty for synced tasks;
+`pbt_task_sync.expected_assignee` returns None; new idempotent patch `clear_pbt_task_assignees` (+ `patches.txt`);
+tests updated in `test_pbt_task_sync.py` (5 + 1 new patch test) and `test_aira_employee_mapping.py` (7). PBT assignee
+and AIRA Employee ID stay on each task (`pbt_assignee_*`, `hrms_employee_*`). Helpdesk's own tasks unchanged. AIRA
+link code, fields and menu left in place (grant nothing now). DECISION (owner, option ii): the hourly AIRA job stays
+registered in `hooks.py` (so migrate keeps its Scheduled Job Type record) but `aira_mapping.sync_aira_employee_ids`
+does nothing; the former body is `run_hourly_job`, no longer scheduled. FACT: 330/330 affected tests incl. a new
+test that the scheduled job makes no AIRA call with the sync on; on the preview (backup 20261228_173925, images
+`...:airanoop-20261228`) backend and worker made 0 HTTP attempts with the sync forced on in memory; job records unchanged.
+FACT (throwaway containers): affected modules 329/329; full suite 924: 882 pass, 42 BLOCKED (ERPNext absent).
+FACT (local preview, after backup 20261228_171934): only the new patch ran (TASK-0003 unassigned, history kept);
+temporary test agent link removed, agent inactive, user disabled, nothing deleted; backend/worker run images
+`nxerp-hd-preview-{backend,worker}:adminonly-20261228` (override updated; p123 images kept for rollback); admin sees
+all 5 tasks, synced tasks read-only with comments, files and PB links; jobs stopped, `PBT_TASK_SYNC` unset.
+
+### AIRA identity linking, Phases 1-3 applied to the local preview (2026-12-24, owner-approved)
+
+FACT (hd.example.test only): backups first (scratchpad `phase7-backup`: bench backup with files 20261224_134347, site
+config, backend and worker copies of the 9 changed files); the 13 runtime files copied into `nxerp-hd-backend-1` and
+`nxerp-hd-queue-worker-1` (sha256 equal to the repo; scheduler left on image code); `bench migrate` ran only
+`helpdesk.patches.require_confirmed_aira_links` (0 agents had an AIRA id, so no data changed); only backend and worker
+restarted. A rolled-back dry run with a fictional AIRA list (no outside calls) showed confirm, hourly pause on email
+change, missing-twice pause, no change on AIRA errors, and task access following the link. Browser check on a temporary
+fictional agent: suggestion headline, menu per state, Confirm needs a check first, Check in AIRA answers "HRMS
+integration is not configured" without an outside request, Pause with reason, Remove link; fields read-only,
+fingerprint field hidden (System Manager form data still carries it, as designed). The 3 jobs stay stopped; only
+`PBT_WEB_URL` among PBT_/HRMS_ settings; TASK-0001/0002 with comments (1/2) and attachment (1) unchanged. Left in place:
+Frappe's deletion records (Deleted Document, "Deleted" comments) for the temporary agent and 5 dry-run Error Logs, and the
+temporary user's Contact "aira-preview-check Agent".
+
+### AIRA identity linking, Phase 3: hourly link check and check limits (2026-12-24, repo only)
+
+The hourly AIRA job (still gated by `PBT_TASK_SYNC`) now holds a file lock, reads AIRA's whole list once, checks every
+Confirmed link (`aira_verification.py`), then suggests from the same read. A link is paused at once (id, fingerprint
+and confirmation kept; tasks back to managers; fixed safe reason; timeline note) when the id moved to another record,
+records conflict, the employee is inactive, or the email no longer matches the fingerprint or cannot be verified
+(including after an encryption-key change). DECISION (owner): absent from the first complete read -> exactly one more
+complete read; absent again -> paused; listed -> judged on that read; a failed, empty or incomplete read is never
+evidence. Paused links return only through Confirm AIRA Link. Manager checks: 20 actions per manager per hour and a
+site-wide 300 AIRA requests per hour, refused before or during the read, storing nothing. Logs counts only.
+FACT (throwaway containers aira3p1224132424, all calls mocked): `test_aira_employee_mapping` 91/91 (26 new),
+`test_hd_agent` 22/22, `test_pbt_task_sync` 47/47, `test_task_integrations` 70/70, `test_task` 98/98; full suite
+923 tests: 881 pass, 42 BLOCKED (ERPNext absent). Local preview not updated (Docker Desktop was restarted by the owner on 2026-12-24; preview
+containers came back on their earlier code, jobs still stopped).
+
+### AIRA identity linking, Phase 2: manager confirmation and email fingerprint (2026-12-23, repo only)
+
+HD Agent form (`hd_agent.js`): managers get an "AIRA Link" menu (Confirm AIRA Link / Confirm a different employee,
+Pause with a reason, Remove link); agents see read-only fields and no menu. Confirming (`api/aira_link.py` ->
+`integrations/external/aira_link.py`) reads the whole AIRA list and the detail record afresh, refuses unlisted,
+inactive, email-less, duplicate-conflicting, shared-email (ambiguous), already-linked or changing records and any AIRA
+failure, needs the manager's "same person" tick, then stores Confirmed, id, confirmed by/on and `aira_email_fingerprint`
+= `v1:` HMAC-SHA256(normalised email, key derived from the site encryption key); the email is never stored, logged or
+sent to the browser, and the fingerprint is permission level 1 (System Manager read only). Confirmed and the id can no
+longer be set by hand; every link change adds a timeline note. `hrms.read_directory_rows` keeps duplicate rows. The
+HD Agent form gets its own Availability section (fixes a Phase 1 layout slip). FACT (throwaway containers
+aira2p1223180137, all calls mocked): `test_aira_employee_mapping` 65/65, `test_hd_agent` 22/22, `test_pbt_task_sync`
+47/47, `test_task_integrations` 70/70, `test_task` 98/98; full suite 897 tests: 855 pass, 42 BLOCKED (ERPNext absent).
+FACT: browser check on that throwaway site with a fictional in-container AIRA: the whole dialog flow works, no email in
+any response, no outside requests, no page errors; an ordinary agent got 403 on all four actions and on a direct status
+change and never received the fingerprint. Local preview not updated.
+
+### AIRA identity linking, Phase 1: confirmed links only (2026-12-23, repo only)
+
+DECISION (owner, after AIRA said employee_id is not permanent and email can change): an Agent Manager confirms every
+AIRA link; only a Confirmed link of an active agent grants Project Budgeting employee tasks. HD Agent gains
+`aira_link_status` (Not linked / Suggested / Confirmed / Paused), `aira_suggested_employee_id`, `aira_pause_reason`,
+`aira_confirmed_by`, `aira_confirmed_on`, `aira_email_fingerprint` (empty until Phase 2), `aira_record_id` (empty until
+AIRA provides it); `aira_employee_id` holds a confirmed id only. `mapping.map_aira_employee(s)_to_user(s)` requires
+Confirmed + active + enabled user and drives PBT sync, reassignment, Helpdesk tasks with an HRMS employee and the
+employee pickers; `map_emails_to_users` is removed (no email-only assignment anywhere). The hourly match only suggests
+(Not linked agents only, never writes the id). Patch `require_confirmed_aira_links` turns every earlier id (Automatic or
+Manual) into a suggestion and unassigns its synced tasks. FACT (throwaway containers aira1p1223171554, all calls
+mocked): `test_aira_employee_mapping` 47/47, `test_hd_agent` 22/22, `test_pbt_task_sync` 47/47,
+`test_task_integrations` 70/70, `test_task` 98/98; full suite 879 tests: 837 pass, 42 BLOCKED (ERPNext absent). FACT:
+a site built with the pre-Phase-1 code (fictional agents and tasks), then `bench migrate` with the new code: both
+earlier ids became Suggested, their tasks unassigned, comments and files kept, source/date kept, a Version recorded,
+second patch run changed nothing. Local preview not updated; Phase 2 (confirm UI, fingerprint) waits for approval.
+
+## Linked products: AIRA HRMS and Project Budgeting (2026-12-17)
+
+Branch `hybrid/phase-8-cutover`. Owner decision: AIRA HRMS is no longer "Coming soon", and Project Budgeting gets a card. Both are **linked products** (`LINKED` in
+`nxerp/public_catalog.py`, presented by `public_site.present_linked`). Their pages (`/products/aira-hrms`, `/products/project-budgeting`) have "Get started" and "Log in"
+buttons that open the app's own site (`https://aira.nxsys.in/`, `https://project.nxsys.in/`). The page says sign-in happens there. NXDESK does not sign anyone in to them,
+provision users or enforce access: they are not registry apps. `CLAUDE.md` exception updated. Solutions and Roadmap pages show them as "Linked".
+Project Budgeting logo supplied by the owner (`public/images/project-budgeting-mark.png`, `project-budgeting-logo.png`); its tagline, summary and four features are taken from the
+application's own screens (pipeline and quotes, milestone budgets against actual cost, vendors and freelancers with approvals, invoices, margin and reports) and need the owner's confirmation.
+DECISION (owner, 2026-12-18): sign-in is per application today, so every "one sign-in" claim in the public copy was replaced (`branding.TAGLINE`, home, products, platform page,
+footers, sign-up and welcome panels). The home product grid (`.nxp-grid--3`) keeps at most three cards per row and centres an incomplete last row.
+NOT VERIFIED: the unit tests (`test_public_catalog`, `test_public_site`) and browser tests were updated but not run; the running Docker image does not contain this change until it is rebuilt.
+
+DECISION (owner, 2026-12-21): the NXDESK public pages belong to the NXDESK (identity) site only. On an app site (`nxerp_site_role = "app"`) with site config
+`nxerp_public_site_url` set, `public_site.send_to_public_site()` sends Home, Products, product pages and the catalogue pages to the same path on
+that site (302). Without the setting nothing changes. `/`, `/login`, sign-up, get-started (a product's sign-up lives on its own site; id has none for a peer: sending them there gave a 404),
+update-password, the launcher and the apps themselves stay on the app site. The "Sign in with NXDESK"
+key is not used for the address because locally it still points at `id.example.test`. App sites also set `nxerp_keep_login_home = 1`, so a guest's `/` is the app's sign-in page.
+FACT (2026-12-21, local isolated stack): the three `TestPublicPagesOnAppSites` tests passed in the hd container; curl and Chrome showed hd and erp public paths
+redirecting to `id.localhost:8080` and the app paths unchanged. Production hd and erp need both site-config keys at deployment.
+
 ## Per-app login branding and India Compliance tile (2026-11-23)
 
 Branch `hybrid/phase-8-cutover`. FACT (browser-checked on the local stack): the Helpdesk login (`hd.localhost:8180/login`) shows "Sria Helpdesk" (hero, tagline, features, card, copyright); the identity site shows "NXDESK"; the ERP site keeps its NXERP look.

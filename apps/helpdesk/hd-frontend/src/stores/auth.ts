@@ -27,6 +27,14 @@ export const useAuthStore = defineStore("auth", () => {
   );
   const isAdmin: ComputedRef<boolean> = computed(() => user__.value.is_admin);
   const isAgent: ComputedRef<boolean> = computed(() => user__.value.is_agent);
+  // An employee sees only their own Project Budgeting tasks (no agent rights, no tickets).
+  const isEmployee: ComputedRef<boolean> = computed(
+    () => !!user__.value.is_employee && !user__.value.has_desk_access
+  );
+  // An approved employee in the agent screens, limited to their own work (no Settings, read-only Knowledge Base).
+  const isRestrictedEmployee: ComputedRef<boolean> = computed(
+    () => !!user__.value.is_restricted_employee
+  );
   const hasAgentRecord: ComputedRef<boolean> = computed(
     () => user__.value.has_agent_record
   );
@@ -86,6 +94,8 @@ export const useAuthStore = defineStore("auth", () => {
     init,
     isAdmin,
     isAgent,
+    isEmployee,
+    isRestrictedEmployee,
     hasAgentRecord,
     isManager,
     isLoggedIn,

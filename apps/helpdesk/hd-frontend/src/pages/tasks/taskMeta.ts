@@ -25,6 +25,9 @@ export interface TaskRow {
   hrms_employee_name?: string | null;
   hrms_department?: string | null;
   hrms_designation?: string | null;
+  // "Project Budgeting" for a task copied from Project Budgeting (read-only here), else "Helpdesk".
+  source?: "Helpdesk" | "Project Budgeting";
+  pbt_task_id?: string | null;
   start_date?: string | null;
   due_date?: string | null;
   progress: number;
@@ -71,7 +74,19 @@ export interface TaskDetail extends TaskRow {
     user?: TaskUser | null;
     changes: { field: string; old: unknown; new: unknown }[];
   }[];
-  permissions: { write: boolean; delete: boolean };
+  // `attach` stays true on a Project Budgeting task, where `write` is false.
+  permissions: {
+    write: boolean;
+    attach: boolean;
+    delete: boolean;
+    comment?: boolean;
+    remove_files?: boolean;
+    email?: boolean;
+  };
+  // The task's page in Project Budgeting, for a task that comes from there.
+  source_url?: string | null;
+  // Set when the daily check found the task deleted in Project Budgeting (the task is then Cancelled).
+  pbt_removed_on?: string | null;
   // Statuses the server would accept for this user right now (empty without write access).
   allowed_statuses: TaskStatus[];
   // "Today" in the site's time zone (YYYY-MM-DD), so day counts do not depend on the browser clock.

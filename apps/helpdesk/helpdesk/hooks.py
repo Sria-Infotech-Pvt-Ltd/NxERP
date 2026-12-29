@@ -22,6 +22,8 @@ add_to_apps_screen = [
 get_site_info = "helpdesk.activation.get_site_info"
 
 after_install = "helpdesk.setup.install.after_install"
+# Employees: the first-login AIRA email check (helpdesk.integrations.external.employee_access).
+on_session_creation = ["helpdesk.integrations.external.employee_access.on_login"]
 after_migrate = [
     "helpdesk.search.build_index_in_background",
     "helpdesk.search.download_corpus",
@@ -45,6 +47,13 @@ scheduler_events = {
     "hourly_long": [
         "helpdesk.helpdesk.doctype.hd_ticket.hd_ticket.update_sla_status_in_ticket"
     ],
+    # Long queue: up to 300 Project Budgeting requests. Does nothing unless PBT_TASK_SYNC is 1.
+    "daily_long": ["helpdesk.integrations.external.pbt_task_sync.reconcile_tasks"],
+    "cron": {
+        # The Project Budgeting jobs do nothing unless the site setting PBT_TASK_SYNC is 1.
+        "*/5 * * * *": ["helpdesk.integrations.external.pbt_task_sync.sync_tasks"],
+        "15 * * * *": ["helpdesk.integrations.external.aira_mapping.sync_aira_employee_ids"],
+    },
 }
 
 
@@ -98,6 +107,10 @@ doc_events = {
         "after_insert": "helpdesk.integrations.erpnext.doc_share.after_insert",
         "on_update": "helpdesk.integrations.erpnext.doc_share.on_update",
         "on_trash": "helpdesk.integrations.erpnext.doc_share.on_trash",
+        "validate": "helpdesk.helpdesk.doctype.hd_task.hd_task.refuse_pbt_task_share",
+    },
+    "ToDo": {
+        "before_insert": "helpdesk.helpdesk.doctype.hd_task.hd_task.refuse_pbt_task_assignment",
     },
     "Notification Log": {
         "before_insert": "helpdesk.extends.notification_log.before_insert",
@@ -115,6 +128,8 @@ permission_query_conditions = {
     "HD Saved Reply": "helpdesk.helpdesk.doctype.hd_saved_reply.hd_saved_reply.permission_query",
     "HD Customer": "helpdesk.helpdesk.doctype.hd_customer.hd_customer.permission_query",
     "HD Task": "helpdesk.helpdesk.doctype.hd_task.hd_task.permission_query",
+    "Comment": "helpdesk.helpdesk.doctype.hd_task.hd_task.comment_permission_query",
+    "File": "helpdesk.helpdesk.doctype.hd_task.hd_task.file_permission_query",
 }
 
 
@@ -123,12 +138,22 @@ has_permission = {
     "HD Agent": "helpdesk.helpdesk.doctype.hd_agent.hd_agent.has_permission",
     "HD Ticket": "helpdesk.helpdesk.doctype.hd_ticket.hd_ticket.has_permission",
     "HD Saved Reply": "helpdesk.helpdesk.doctype.hd_saved_reply.hd_saved_reply.has_permission",
-    "HD Customer": "helpdesk.helpdesk.doctype.hd_customer.hd_customer.has_permission",
+    "HD Customer": [
+        "helpdesk.helpdesk.doctype.hd_customer.hd_customer.has_permission",
+        "helpdesk.employee_scope.read_only_for_employees",
+    ],
     "Comment": "helpdesk.extends.comment.has_permission",
+    # Employees read the Knowledge Base and Contacts but never change them (owner decision, 2026-12-29).
+    "HD Article": "helpdesk.employee_scope.read_only_for_employees",
+    "HD Article Category": "helpdesk.employee_scope.read_only_for_employees",
+    "Contact": "helpdesk.employee_scope.read_only_for_employees",
+    "File": "helpdesk.helpdesk.doctype.hd_task.hd_task.file_has_permission",
 }
 
 override_whitelisted_methods = {
     "frappe.realtime.has_permission": "helpdesk.overrides.realtime.has_permission",
+    # the login page's "Sign up" registers the new account as an employee request (helpdesk.api.employee_access)
+    "frappe.core.doctype.user.user.sign_up": "helpdesk.api.employee_access.sign_up",
 }
 
 
@@ -145,6 +170,7 @@ override_doctype_class = {
     "Email Account": "helpdesk.overrides.email_account.CustomEmailAccount",
     "Assignment Rule": "helpdesk.overrides.assignment_rule.HelpdeskAssignmentRule",
     "User Invitation": "helpdesk.overrides.user_invitation.HelpdeskUserInvitation",
+    "File": "helpdesk.overrides.file.HelpdeskFile",
 }
 
 ignore_links_on_delete = [

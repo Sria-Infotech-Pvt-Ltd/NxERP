@@ -138,9 +138,11 @@ import type { RouteLocationRaw } from "vue-router";
 import { useRoute, useRouter } from "vue-router";
 import LucideBell from "~icons/lucide/bell";
 import LucideSearch from "~icons/lucide/search";
+import { useAuthStore } from "@/stores/auth";
 import {
   agentPortalSidebarOptions,
   customerPortalSidebarOptions,
+  employeePortalSidebarOptions,
 } from "./layoutSettings";
 
 const props = defineProps<{
@@ -199,10 +201,14 @@ function selectItem(key: string, to: RouteLocationRaw, onSelect?: () => void) {
   router.push(to);
 }
 
+const authStore = useAuthStore();
+
 const navItems = computed(() => {
-  const options = isCustomerPortal.value
-    ? customerPortalSidebarOptions
-    : agentPortalSidebarOptions;
+  const options = !isCustomerPortal.value
+    ? agentPortalSidebarOptions
+    : authStore.isEmployee
+    ? employeePortalSidebarOptions
+    : customerPortalSidebarOptions;
   return options
     .filter((item) => isCallingEnabled.value || item.label !== __("Call Logs"))
     .map((option, index) => ({

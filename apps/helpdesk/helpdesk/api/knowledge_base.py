@@ -4,6 +4,7 @@ from frappe import _
 from frappe.rate_limiter import rate_limit
 from frappe.utils import get_user_info_for_avatar
 
+from helpdesk.employee_scope import refuse_restricted_employee
 from helpdesk.utils import is_agent
 
 
@@ -45,12 +46,14 @@ def get_article(name: str):
 
 @frappe.whitelist()
 def delete_articles(articles: list[str]):
+    refuse_restricted_employee()  # the Knowledge Base is read-only for employees
     for article in articles:
         frappe.delete_doc("HD Article", article)
 
 
 @frappe.whitelist()
 def create_category(title: str):
+    refuse_restricted_employee()
     if title.strip().lower() == "general":
         frappe.throw(
             _(
@@ -66,6 +69,7 @@ def create_category(title: str):
 
 @frappe.whitelist()
 def move_to_category(category: str, articles: list[str]):
+    refuse_restricted_employee()
     frappe.has_permission("HD Article", "write", throw=True)
 
     for article in articles:
@@ -119,6 +123,7 @@ def get_category_articles(category: str):
 
 @frappe.whitelist()
 def merge_category(source: str, target: str):
+    refuse_restricted_employee()
     frappe.has_permission("HD Article Category", "delete", throw=True)
 
     if source == target:

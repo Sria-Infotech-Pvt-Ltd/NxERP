@@ -187,6 +187,7 @@ const agentPortalDropdown = computed(() => [
     label: __("Settings"),
     icon: "lucide-settings",
     onClick: () => (showSettingsModal.value = true),
+    condition: () => !authStore.isRestrictedEmployee,
   },
   {
     group: __("Danger"),

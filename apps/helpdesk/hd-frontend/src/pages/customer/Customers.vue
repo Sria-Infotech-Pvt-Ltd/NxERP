@@ -8,6 +8,7 @@
       </template>
       <template #right-header>
         <Button
+          v-if="!authStore.isRestrictedEmployee"
           :label="__('Create')"
           theme="gray"
           variant="solid"
@@ -30,10 +31,12 @@ import LayoutHeader from "@/components/LayoutHeader.vue";
 import ListViewBuilder from "@/components/ListViewBuilder.vue";
 import NewCustomerDialog from "@/components/customer/NewCustomerDialog.vue";
 import { OrganizationsIcon, PhoneIcon } from "@/components/icons";
+import { useAuthStore } from "@/stores/auth";
 import { __ } from "@/translation";
 import { Avatar, usePageMeta } from "frappe-ui";
 import { computed, h, ref } from "vue";
 
+const authStore = useAuthStore();
 const isDialogVisible = ref(false);
 const listViewRef = ref(null);
 

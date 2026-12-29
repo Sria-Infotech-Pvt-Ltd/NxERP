@@ -111,7 +111,8 @@ APPS: tuple = (
 		access_role="NXERP Access: Helpdesk",
 		implied_roles=("Agent", "Agent Manager"),
 		path_prefixes=("/helpdesk",),
-		portal_roles=("HD Customer", "HD Customer Manager"),
+		# HD Employee: an employee who sees only their own Project Budgeting tasks (Helpdesk, 2026-12-29).
+		portal_roles=("HD Customer", "HD Customer Manager", "HD Employee"),
 		portal_prefixes=("/helpdesk",),
 		portal_route="/helpdesk/my-tickets",
 		display_name="Sria Helpdesk",

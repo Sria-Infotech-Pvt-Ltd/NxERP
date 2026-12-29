@@ -67,3 +67,6 @@ helpdesk.patches.show_ticket_field_permission_notice
 helpdesk.patches.sync_customer_manager_roles
 helpdesk.patches.rename_task_open_status_to_planned
 helpdesk.patches.resanitize_ticket_descriptions
+helpdesk.patches.require_confirmed_aira_links
+helpdesk.patches.clear_pbt_task_assignees
+helpdesk.patches.add_hd_employee_role

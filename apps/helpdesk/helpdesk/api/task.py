@@ -7,10 +7,11 @@ from frappe.email.doctype.email_account.email_account import EmailAccount
 from frappe.utils import get_fullname, get_last_day_of_week, today, validate_email_address
 from frappe.utils.html_utils import sanitize_html
 
-from helpdesk.helpdesk.doctype.hd_task.hd_task import HDTask, allowed_statuses_for
-from helpdesk.integrations.external import hrms, pbt
+from helpdesk.employee_scope import is_restricted_employee, refuse_restricted_employee
+from helpdesk.helpdesk.doctype.hd_task.hd_task import HDTask, allowed_statuses_for, can_access_pbt_tasks, can_add_notes
+from helpdesk.integrations.external import hrms, pbt, pbt_task_sync
 from helpdesk.integrations.external.client import ExternalAPIError
-from helpdesk.integrations.external.mapping import map_emails_to_users
+from helpdesk.integrations.external.mapping import map_aira_employee_to_user, map_aira_employees_to_users
 from helpdesk.utils import agent_only, is_frappe_version
 
 DOCTYPE = "HD Task"
@@ -38,6 +39,8 @@ LIST_FIELDS = [
     "pbt_project_status",
     "hrms_employee_id",
     "hrms_employee_name",
+    "source",
+    "pbt_task_id",
     "start_date",
     "due_date",
     "progress",
@@ -71,6 +74,10 @@ def view_filters(view: str) -> list[list]:
         frappe.throw(_("Unknown view {0}").format(view))
 
     if view == "my":
+        # An employee's tasks include their Project Budgeting tasks, which are never assigned; get_list's own
+        # permission query already limits them to their own work.
+        if is_restricted_employee():
+            return []
         return [[DOCTYPE, "assigned_to", "=", frappe.session.user]]
     if view == "overdue":
         # get_list treats a NULL date as the earliest date, so "<" alone would match it
@@ -179,6 +186,7 @@ def get_tasks(
 def get_task_form_options(project: str | None = None, department: str | None = None) -> dict:
     """Choices for the Add Task form. Milestones follow `project`; employees (active agents)
     are narrowed to the members of the `department` (an HD Team) when one is given."""
+    refuse_restricted_employee()
     milestones = []
     if project:
         milestones = frappe.get_all(
@@ -247,6 +255,7 @@ def get_pbt_projects(
     search: str | None = None, status: str | None = None, client_id: str | None = None
 ) -> list[dict]:
     """Every PBT project matching the filters (all pages). Read-only proxy; the API key stays server-side."""
+    refuse_restricted_employee()
     return external_call(
         pbt.get_all_projects,
         search=(search or "").strip()[:140] or None,
@@ -258,20 +267,22 @@ def get_pbt_projects(
 @frappe.whitelist(methods=["GET","POST"])
 @agent_only
 def get_hrms_employees() -> list[dict]:
-    """HRMS employees. `user` is the Frappe User with the same email, when there is exactly such an
-    enabled user, else None (that employee can be recorded on a task but cannot be notified)."""
+    """HRMS employees. `user` is the active agent with a Confirmed AIRA link to the employee id, else None (that
+    employee can be recorded on a task but is not assigned to anyone). An email never decides `user`."""
+    refuse_restricted_employee()
     employees = external_call(hrms.get_employees)
-    users = map_emails_to_users([e["email"] for e in employees])
-    return [{**e, "user": users.get(e["email"])} for e in employees]
+    users = map_aira_employees_to_users([e["employee_id"] for e in employees])
+    return [{**e, "user": users.get(e["employee_id"])} for e in employees]
 
 
 @frappe.whitelist(methods=["GET","POST"])
 @agent_only
 def get_hrms_employee(employee_id: str) -> dict:
+    refuse_restricted_employee()
     employee = external_call(hrms.get_employee, employee_id)
     if not employee:
         frappe.throw(_("Employee {0} was not found in HRMS").format(employee_id))
-    return {**employee, "user": map_emails_to_users([employee["email"]]).get(employee["email"])}
+    return {**employee, "user": map_aira_employee_to_user(employee["employee_id"])}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -287,6 +298,11 @@ def get_task_counts() -> dict:
 def get_task(name: str) -> dict:
     doc = frappe.get_doc(DOCTYPE, name)
     doc.check_permission("read")
+    # On a Project Budgeting task: comments and files for super admins and the employee whose task it is; emails
+    # for super admins only. Nobody edits the task itself here.
+    super_admin = can_access_pbt_tasks()
+    notes_allowed = not doc.pbt_task_id or super_admin or can_add_notes(doc)
+    emails_allowed = not doc.pbt_task_id or super_admin
 
     task = doc.as_dict()
     task["description"] = sanitize_html(doc.description or "")
@@ -295,15 +311,22 @@ def get_task(name: str) -> dict:
             "assignee": None,
             "reviewer_details": None,
             "creator": None,
-            "attachments": get_attachments(name),
-            "comments": get_comments(name),
-            "emails": get_emails(name),
+            "attachments": get_attachments(name) if notes_allowed else [],
+            "comments": get_comments(name) if notes_allowed else [],
+            "emails": get_emails(name) if emails_allowed else [],
             "reply_recipients": default_reply_recipients(doc),
             "activity": get_activity(name),
+            # A task from Project Budgeting is read-only here; files and comments stay Helpdesk-only notes.
             "permissions": {
-                "write": doc.has_permission("write"),
-                "delete": doc.has_permission("delete"),
+                "write": doc.has_permission("write") and not doc.pbt_task_id,
+                "attach": bool(notes_allowed and (doc.has_permission("write") or doc.pbt_task_id)),
+                "comment": notes_allowed,
+                # removing a file stays with those who may edit the task, and super admins
+                "remove_files": bool(doc.has_permission("write") or (doc.pbt_task_id and super_admin)),
+                "email": emails_allowed and doc.has_permission("write"),
+                "delete": doc.has_permission("delete") and not doc.pbt_task_id,
             },
+            "source_url": pbt_task_sync.web_url(doc.pbt_task_id) if doc.pbt_task_id else None,
             # Only what the server would accept right now; HDTask.validate still decides.
             "allowed_statuses": allowed_statuses_for(doc),
             # "Today" in the site's time zone, so the page does not depend on the browser's clock.
@@ -423,6 +446,7 @@ def get_activity(name: str) -> list[dict]:
 def create_task(doc: dict | str, request_id: str | None = None) -> dict:
     """Insert a Task and answer 201 Created. `request_id` is generated once per form, so a
     double click or a retry returns the task it already made (200) instead of a second one."""
+    refuse_restricted_employee()
     values = parse_json(doc, {})
     if not isinstance(values, dict):
         frappe.throw(_("Invalid task"), exc=InvalidTask)
@@ -487,10 +511,39 @@ def update_checklist(name: str, checklist: list | str) -> dict:
 def add_comment(name: str, content: str) -> dict:
     doc = frappe.get_doc(DOCTYPE, name)
     doc.check_permission("read")
+    if doc.pbt_task_id and not can_add_notes(doc):
+        frappe.throw(_("Not permitted"), frappe.PermissionError)
     if not (content or "").strip():
         frappe.throw(_("Comment cannot be empty"))
     doc.add_comment("Comment", restrict_mentions(doc, sanitize_html(content)))
     return get_task(name)
+
+
+@frappe.whitelist(methods=["POST"])
+@agent_only
+def upload_note_file() -> dict:
+    """A file on a Project Budgeting task (`docname`). Frappe's own upload needs edit rights on the task, which the
+    employee whose task it is never has; the file is a Helpdesk-only note and never changes the task."""
+    doc = frappe.get_doc(DOCTYPE, frappe.form_dict.docname)
+    doc.check_permission("read")
+    if not doc.pbt_task_id or not can_add_notes(doc):
+        frappe.throw(_("Not permitted"), frappe.PermissionError)
+    upload = frappe.request.files.get("file")
+    if not upload or not upload.filename:
+        frappe.throw(_("No file attached"))
+    file = frappe.get_doc(
+        {
+            "doctype": "File",
+            "attached_to_doctype": DOCTYPE,
+            "attached_to_name": doc.name,
+            "file_name": upload.filename,
+            "is_private": 1,
+            "content": upload.stream.read(),
+        }
+    )
+    file.flags.ignore_permissions = True  # the check above replaces Frappe's edit-rights check
+    file.insert()
+    return file.as_dict()
 
 
 def restrict_mentions(doc, content: str) -> str:

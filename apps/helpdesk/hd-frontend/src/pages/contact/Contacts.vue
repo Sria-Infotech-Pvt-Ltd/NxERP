@@ -8,6 +8,7 @@
       </template>
       <template #right-header>
         <Button
+          v-if="!authStore.isRestrictedEmployee"
           :label="__('Create')"
           theme="gray"
           variant="solid"
@@ -27,11 +28,14 @@
 import { LayoutHeader, ListViewBuilder } from "@/components";
 import NewContactDialog from "@/components/contact/NewContactDialog.vue";
 import { PhoneIcon } from "@/components/icons";
+import { useAuthStore } from "@/stores/auth";
 import { __ } from "@/translation";
 import { Avatar, usePageMeta } from "frappe-ui";
 import { computed, h, ref } from "vue";
 import LucideContact2 from "~icons/lucide/contact-2";
 import { showNewContactModal } from "./dialogState";
+
+const authStore = useAuthStore();
 
 const hasActiveFilters = computed(
   () => Object.keys(listViewRef.value?.list?.params?.filters || {}).length > 0

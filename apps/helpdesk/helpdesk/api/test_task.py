@@ -442,7 +442,7 @@ class TestHDTask(FrappeTestCase):
 
     def test_guest_cannot_reach_endpoints_over_http(self):
         endpoints = task_api_endpoints()
-        self.assertEqual(len(endpoints), 17)
+        self.assertEqual(len(endpoints), 18)
         frappe.set_user("Guest")
         for name in endpoints:
             with self.subTest(endpoint=name):
@@ -654,6 +654,7 @@ class TestHDTask(FrappeTestCase):
                 "project",
                 "pbt_project_name",
                 "hrms_employee_name",
+                "source",
             ],
         )
         self.assertEqual([r["subject"] for r in result["data"]], ["mine"])
@@ -661,7 +662,7 @@ class TestHDTask(FrappeTestCase):
     def test_quick_filters_come_from_the_doctype_standard_filters(self):
         frappe.set_user(ASSIGNEE)
         names = [f["name"] for f in get_quick_filters("HD Task")]
-        self.assertEqual(names, ["name", "subject", "assigned_to"])
+        self.assertEqual(names, ["name", "subject", "assigned_to", "source"])
 
     def test_assigned_to_quick_filter_offers_only_enabled_agents(self):
         disabled = "task-disabled-agent@example.com"
@@ -938,6 +939,7 @@ class TestHDTask(FrappeTestCase):
     # --- assign_task ---
 
     EMPLOYEE = {
+        "employee_id": "E-1",
         "employee_name": "Test Employee",
         "department": "Ops",
         "designation": "Engineer",
@@ -951,8 +953,8 @@ class TestHDTask(FrappeTestCase):
                 return_value=self.EMPLOYEE,
             ),
             patch(
-                "helpdesk.helpdesk.doctype.hd_task.hd_task.map_emails_to_users",
-                return_value={self.EMPLOYEE["email"]: mapped_user},
+                "helpdesk.helpdesk.doctype.hd_task.hd_task.map_aira_employee_to_user",
+                return_value=mapped_user,
             ),
         )
 
@@ -1144,6 +1146,7 @@ class TestHDTask(FrappeTestCase):
             task_api.update_status,
             task_api.update_checklist,
             task_api.add_comment,
+            task_api.upload_note_file,
             task_api.reply_via_email,
             task_api.bulk_assign,
             task_api.assign_task,

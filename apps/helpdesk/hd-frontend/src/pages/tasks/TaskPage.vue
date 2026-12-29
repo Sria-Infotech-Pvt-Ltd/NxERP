@@ -70,6 +70,25 @@
             <span class="font-medium">{{ __("Blocked") }}:</span>
             {{ data.blocked_reason }}
           </p>
+          <p
+            v-if="data.source === 'Project Budgeting'"
+            class="mt-2 flex flex-wrap items-center gap-1 text-p-sm text-ink-gray-6"
+          >
+            <LucideInfo class="size-4 shrink-0" />
+            {{
+              data.pbt_removed_on
+                ? __("This task was deleted in Project Budgeting, so it was cancelled here.")
+                : __("This task comes from Project Budgeting and can only be changed there.")
+            }}
+            <a
+              v-if="data.source_url && !data.pbt_removed_on"
+              :href="data.source_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-ink-accent-link hover:underline"
+              >{{ __("Open in Project Budgeting") }}</a
+            >
+          </p>
         </div>
 
         <Tabs
@@ -160,6 +179,7 @@ import {
 import { computed, ref, watch } from "vue";
 import LucideArrowLeft from "~icons/lucide/arrow-left";
 import LucideChartNoAxesColumn from "~icons/lucide/chart-no-axes-column";
+import LucideInfo from "~icons/lucide/info";
 import TaskActivityTab from "./TaskActivityTab.vue";
 import TaskAnalyticsTab from "./TaskAnalyticsTab.vue";
 import TaskCommentsTab from "./TaskCommentsTab.vue";

@@ -6,7 +6,7 @@
           {{ __("Knowledge Base") }}
         </div>
       </template>
-      <template #right-header>
+      <template #right-header v-if="!authStore.isRestrictedEmployee">
         <Dropdown :options="headerOptions">
           <Button
             :label="__('Create')"
@@ -49,6 +49,7 @@ import ListViewBuilder from "@/components/ListViewBuilder.vue";
 import CategoryModal from "@/components/knowledge-base/CategoryModal.vue";
 import MergeCategoryModal from "@/components/knowledge-base/MergeCategoryModal.vue";
 import MoveToCategoryModal from "@/components/knowledge-base/MoveToCategoryModal.vue";
+import { useAuthStore } from "@/stores/auth";
 import { globalStore } from "@/stores/globalStore";
 import {
   deleteArticles,
@@ -77,6 +78,7 @@ import LucideBookOpen from "~icons/lucide/book-open";
 
 const router = useRouter();
 const { $dialog } = globalStore();
+const authStore = useAuthStore();
 
 const category = reactive({
   title: "",
@@ -392,7 +394,8 @@ function resetState() {
 const options = computed(() => {
   return {
     doctype: "HD Article",
-    selectable: true,
+    // an employee reads the Knowledge Base only: no selection, no category actions but Share
+    selectable: !authStore.isRestrictedEmployee,
     view: {
       view_type: "group_by",
       group_by_field: "category",
@@ -431,9 +434,11 @@ const options = computed(() => {
       name: "Article",
       prop: "articleId",
     },
-    groupByActions,
+    groupByActions: authStore.isRestrictedEmployee
+      ? groupByActions.filter((a) => a.label === __("Share"))
+      : groupByActions,
     showSelectBanner: true,
-    selectBannerActions,
+    selectBannerActions: authStore.isRestrictedEmployee ? [] : selectBannerActions,
     default_page_length: 100,
   };
 });

@@ -76,7 +76,7 @@ All endpoints require an Agent, Agent Manager or System Manager. Read endpoints 
 | `get_tasks`             | Paginated list. `view`: my, all, overdue, due_this_week, unassigned. `filters`: status, priority, assigned_to, project, search. `page_size` is capped at 100. |
 | `get_task_form_options` | Choices for the New task form: milestones of `project`, departments (HD Teams), designations, freelancers, and active agents (narrowed to the `department` team's members). |
 | `get_pbt_projects`      | PBT projects (every page) as a read-only proxy. Optional `search`, `status`, `client_id`. |
-| `get_hrms_employees`    | HRMS employees, each with `user`: the enabled Frappe User with the same email, else null. |
+| `get_hrms_employees`    | HRMS employees, each with `user`: the active agent with a Confirmed AIRA link to the id, else null. |
 | `get_hrms_employee`     | One HRMS employee by id (same shape, 404-style error when unknown).                     |
 | `get_task_counts`       | Counts for each view plus open tasks.                                                   |
 | `get_task`              | One task with checklist, attachments, comments and activity. Also `allowed_statuses` (the statuses this user may move it to now, computed by the same helpers as `HDTask.validate`) and `today` (the site's date). |
@@ -175,36 +175,316 @@ Status: **code prepared, not verified against the live servers** (both timed out
 Windows host on 2026-10-30). Everything is tested with mocked responses only.
 
 - Code: `helpdesk/integrations/external/` with `client.py` (shared HTTP helper that takes the variable names per
-  service, so PBT and HRMS never share a key), `pbt.py`, `hrms.py` and `mapping.py` (email to User). Proxies are in
+  service, so PBT and HRMS never share a key), `pbt.py`, `hrms.py` and `mapping.py` (confirmed AIRA link to User). Proxies are in
   `helpdesk/api/task.py`; the checks on save are in `HDTask.validate_pbt_project` / `validate_hrms_employee`.
 - Configuration, read from the environment first, then `site_config.json`: `PBT_API_BASE_URL`, `PBT_API_KEY`,
   `HRMS_API_BASE_URL`, `HRMS_API_KEY`. Keys are only sent as the `X-API-Key` header, never to the browser, and never
   appear in error messages. They are **not yet set** in the Docker stack.
+- Redirects are never followed (`allow_redirects=False` in `client.get_json`, which every PBT and AIRA call uses):
+  `requests` would resend the `X-API-Key` header to the new address. A 3xx answer becomes "<service> answered with an
+  unexpected redirect" (`ExternalAPIError`, status kept, Location not shown) and is not retried; the PBT jobs back off
+  as for any other error. The NXDESK shared-data clients (`integrations/shared/`) are separate and unchanged.
 - Requests use a 3 s connect / 10 s read timeout and normal TLS verification. HTTP 429 is retried once when the wait
   (`retry_after_seconds`, else `Retry-After`) is 5 s or less; 400 / 401 / 403 / 429 / other errors become short,
   translated messages.
 - **PBT**: `GET /api/v1/projects/` in the documented envelope; all pages are fetched (capped at 50). There is no detail
   endpoint, so a project is verified with the `project_id` filter and an exact id match. Projects are never copied into
   `HD Task Project`. Milestone, budget, invoice and contact data are not in the API and are not stored.
-- **HRMS** (UNVERIFIED mapping): only the URLs and header are known. `FIELD_CANDIDATES` and `LIST_KEYS` in `hrms.py`
-  are guesses at the response shape and must be corrected from a real response. The list API has no known search or
-  filter, so Department / Designation filtering is done on the fetched list.
+- **HRMS (AIRA)**: contract confirmed by the AIRA team on 2026-12-23 from a fictional sample; no real response seen yet.
+  `GET /api/external/employees/`, `X-API-Key`, `page` from 1 and `page_size` up to 100 (Helpdesk asks for 100), sorted
+  by `employee_id`, body `{"status", "message", "data": {"count", "page", "page_size", "total_pages", "results"}}`.
+  Paging stops at `total_pages` (a later page repeats the last page). Inactive employees are listed only with
+  `include_inactive=true`. Detail `GET /api/external/employees/{employee_id}/` returns the record in `data`, inactive
+  ones included; an unknown id is HTTP 404, a bad or revoked key 401, more than 600 requests an hour per key 429. A body
+  with `"status": "error"` is treated as a failure. `hrms.py` reads only `employee_id`, `full_name`, `email`,
+  `is_active` (and `department` / `designation` for the task form); AIRA's other fields (phone, manager, dates, ...)
+  are dropped. The list API has no search or filter, so Department / Designation filtering is done on the fetched list.
+- **Employee list cache**: `hrms.get_employees` (the task form's Employee list, `get_hrms_employees`) keeps a complete,
+  non-empty list in Redis (`hd_aira_employees`, site-scoped) for `EMPLOYEES_CACHE_SECONDS` = 300, so reopening the list
+  costs no AIRA request. A failed read, a read that stopped at the 50-page cap, or an empty list is returned (or raised)
+  but never cached. The cache is read from Redis directly, not Frappe's per-request copy. The hourly match
+  (`get_employee_directory`) never uses it. With N employees the list costs at most 12 × ⌈N/100⌉ requests an hour, the
+  match ⌈N/100⌉ more, against AIRA's 600 per key.
 - **Validation on save**: `pbt_project_id` / `hrms_employee_id` are looked up only when new or changed, so editing an
   existing task never depends on the external servers. An unknown id, or an unreachable server, rejects the save. A task
   may not have both `project` and `pbt_project_id`; the existing milestone rule still applies, so a PBT task cannot
   carry a milestone yet.
-- **Employee to user**: `assigned_to` is set only when an enabled User has the same email as the HRMS employee. An id is
-  never treated as a user id and no user is created. An unmapped employee leaves `assigned_to` empty (the creator is not
+- **Employee to user**: `assigned_to` is set only to the enabled user of the active HD Agent with a **Confirmed** AIRA
+  link to the HRMS employee id (`mapping.map_aira_employee_to_user`; since Phase 1 of the AIRA link security,
+  2026-12-23). An email never links an employee to a user, an id is never treated as a user id and no user is created. An unmapped employee leaves `assigned_to` empty (the creator is not
   substituted), so the task is not in anyone's My tasks, nobody is notified, and only the creator and managers can open
   it. Assigning the task to a Help Desk user directly later clears the HRMS employee. Freelancer tasks clear it too.
 - The generic list gained two default columns, **PBT Project** and **Employee** (`default_list_data`), so tasks that use
   the external references are not blank in Project / Assigned To.
+
+## Project Budgeting task sync
+
+Status: **code and tests written; 55 sync/matching tests and the existing task suites pass on a disposable test site
+with every PBT and AIRA call mocked (2026-12-22). Not connected to the real PBT or AIRA servers; not enabled anywhere.**
+Owner decisions: one-way copy, read-only in Helpdesk, `needs_attention` → Blocked, comments and files allowed, no overdue
+reminders (2026-12-21); deleted tasks are Cancelled (never deleted), unmatched and freelancer tasks are kept for managers
+only, AIRA IDs are matched by email and may be corrected by managers only (2026-12-22; replaced on 2026-12-23 by
+manager-confirmed links, see below). PBT's answers of 2026-12-22 are
+the contract below.
+
+- Code: `helpdesk/integrations/external/pbt_task_sync.py` (feed, daily check, reassignment, request budget, pauses),
+  `aira_mapping.py` (AIRA match), `pbt.get_tasks_page` / `pbt.get_project_tasks_page` / `pbt.normalize_task`,
+  `hrms.get_employee_directory`, `mapping.map_aira_employee_to_user`; rules in `HDTask` (`protect_pbt_task`,
+  `protect_pbt_task_deletion`, `set_source`, `set_default_assignee`) and `HDAgent` (`protect_aira_mapping`,
+  `reassign_pbt_tasks`). Tests: `helpdesk/api/test_pbt_task_sync.py`, `helpdesk/api/test_aira_employee_mapping.py`;
+  helpers (`FakePBTServer`, `pbt_feed`, `aira_directory`, `reset_pbt_sync_state`, ...) in `helpdesk/test_utils.py`.
+- Settings (environment first, then `site_config.json`): `PBT_TASK_SYNC` = 1 switches every job below on (off by
+  default); `PBT_API_BASE_URL` (`https://project.nxsys.in`) / `PBT_API_KEY`; `HRMS_API_BASE_URL`
+  (`https://aira.nxsys.in`) / `HRMS_API_KEY` — a key issued to Helpdesk by the AIRA team, never PBT's own AIRA key;
+  optional `PBT_WEB_URL` (defaults to `PBT_API_BASE_URL`) for the task link.
+- Jobs (`hooks.py`), all sharing one file lock: `sync_tasks` every 5 minutes (cron), `reconcile_tasks` daily
+  (`daily_long`, long queue), `aira_mapping.sync_aira_employee_ids` hourly at :15 (cron).
+
+### PBT contract (confirmed by the Budgeting team, 2026-12-22)
+
+`GET` only, `X-API-Key`, JSON, `page_size` ≤ 100, 1,200 requests an hour per client IP for the Helpdesk endpoints.
+`/api/v1/tasks/`: `updated_since` inclusive (`>=`), ordered by `updated_at` then `task_id`. `/api/v1/projects/{id}/tasks/`:
+every status unless `?status=`, ordered by milestone order, end date, `task_id`; a deleted task disappears; a deleted
+project answers 404 "Project not found.". `description` is plain text with line breaks, never null ("" when empty), no
+length limit; `title` plain text, at most 255 characters. Renaming a project or milestone does **not** change the tasks'
+`updated_at` on production yet (planned for PBT's next release). Task page: `/task-management?taskId={task_id}`.
+
+Checked against the handoff document with fake responses: its task sample is read field by field (integer `task_id`,
+`project_id`, `milestone_id` become text; hours arrive as strings); untracked hours (`null`) are stored as 0 (Frappe keeps
+an empty Float as 0); `""` descriptions stay empty. The document does not list the fields of
+`/projects/{id}/tasks/`, so a row from it is used to create or overwrite a task only when it has every field of the task
+feed (`pbt.TASK_FIELDS`, flag `complete`) and, for a stored task, a newer `updated_at`; otherwise it only proves the task
+exists (deletion check) and refreshes the milestone name. Its paging (`page`, `page_size` ≤ 100, `total_pages`, `count`)
+is assumed to match the documented envelope.
+
+### Change feed and cursor
+
+`GET /api/v1/tasks/?updated_since=<since>&page=<page>&page_size=100`. The cursor `{since, page}` is stored in
+`DefaultValue` (`hd_pbt_task_cursor`) after every page, so a run that stops (request limit, error, worker timeout)
+continues where it was; with no cursor it starts from the newest stored `pbt_updated_at` (whole seconds, so it re-reads
+rather than skips), and with no task at all it loads everything.
+
+- After a page with mixed timestamps: `since` = newest `updated_at`, page 1.
+- A page whose tasks all share one timestamp T: the feed is ordered, so every task of the result is at or after T and
+  page n+1 from T equals page n+1 of the current query; the cursor becomes `{T, n+1}`. This is how more than 100 tasks
+  with one timestamp are read without moving the time past them (tested with 250). On the last page the same page is read
+  again next time, so a task later added at T is not missed.
+- A task returned again (the inclusive boundary) is skipped by its id: in the run by `(task_id, updated_at)`, across runs
+  because a stored `pbt_updated_at` that is not older means "unchanged" and nothing is saved.
+- Limitation: PBT paginates by page number, not by a keyset. If a task inside a run of identical timestamps is changed
+  while those pages are read, the tasks behind it shift one place forward and one can be passed over. The daily check
+  repairs it (below), so the worst case is a delay of up to a day, not a lost task.
+- Writing the cursor deliberately avoids `frappe.db.set_default`, which clears the whole site cache on every call.
+
+### Fields, assignee and visibility
+
+- `title` → `subject` (255 characters; the field is 255 long), `description` escaped with newlines as `<br>`, `status`
+  planned → Planned, in_progress → In Progress, completed → Completed, needs_attention → Blocked with the reason "Needs
+  attention in Project Budgeting" (raw value in `pbt_task_status`); `project_id` / `project_name` → `pbt_project_*`;
+  `pbt_milestone_id` / `pbt_milestone_name`; `start_date` / `end_date` → `start_date` / `due_date`;
+  `pbt_allocated_hours` / `pbt_consumed_hours` (0 unless time-tracked); `pbt_updated_at` (UTC); `source` = "Project
+  Budgeting"; `pbt_removed_on` when the daily check cancelled it.
+- Assignee: an employee's `resource_code` is the AIRA employee ID. `HDTask.set_default_assignee` sets `assigned_to` to the
+  user of the **active** HD Agent with a **Confirmed** AIRA link to that id, if the user is enabled; otherwise nobody. A freelancer
+  (`assignee_type` Freelancer, no `freelancer` record) and an unassigned task get no user.
+- Visibility: the existing `permission_query` / `has_permission` (managers see all; an agent sees tasks they own, are
+  assigned or review). Synced tasks are created by the scheduler (owner Administrator) and have no reviewer, so an
+  employee sees exactly the tasks assigned to them, and unmatched, freelancer and unassigned tasks only managers see.
+
+### AIRA link on HD Agent (manager-confirmed)
+
+Phase 1 of the AIRA identity-linking security (2026-12-23). AIRA confirmed that an employee id is not permanent (an
+AIRA administrator can correct it and an old id can be reused for someone else later), that an email change keeps the
+id, and that an email can be personal and can change. So neither an id alone nor an email alone may link a person:
+an Agent Manager confirms every link, and only a Confirmed link of an active agent grants Project Budgeting tasks.
+
+- Fields: `aira_link_status` (Not linked / Suggested / Confirmed / Paused, default Not linked),
+  `aira_employee_id` (unique; only a manager-confirmed id, filled only while Confirmed or Paused),
+  `aira_suggested_employee_id` (a candidate, grants nothing), `aira_pause_reason`, `aira_confirmed_by`,
+  `aira_confirmed_on`, `aira_email_fingerprint` (hidden, permission level 1 so only System Managers can read it; see
+  "Confirming a link"), `aira_record_id` (AIRA's permanent record id, empty until AIRA's API provides it), and the history fields `aira_mapping_source` / `aira_mapped_on` (how and when the id last changed;
+  read-only, grant nothing).
+- Access: `mapping.map_aira_employees_to_users` / `map_aira_employee_to_user` return a user only for an HD Agent with
+  `aira_link_status` Confirmed, `is_active` 1 and an enabled user. Synced PBT tasks (`set_default_assignee`,
+  `pbt_task_sync.expected_assignee` / `reassign_tasks`), Helpdesk tasks given an HRMS employee
+  (`HDTask.validate_hrms_employee`) and the `user` of `get_hrms_employees` / `get_hrms_employee` all go through it.
+  Not linked, Suggested and Paused agents, and inactive agents, receive no employee task; their tasks become unassigned
+  (managers only), never deleted, with comments and files kept. Managers and Administrators see every task as before.
+- Confirming a link (Phase 2, 2026-12-23; `integrations/external/aira_link.py`, endpoints in `api/aira_link.py`, form
+  script `hd_agent.js`): on the HD Agent form an Agent Manager or System Manager sees an "AIRA Link" menu (ordinary
+  agents see the fields read-only and no menu). "Confirm AIRA Link" opens a dialog prefilled with the suggestion,
+  shown as a candidate only. "Check in AIRA" (`check_aira_candidate`) reads AIRA afresh and shows the employee's name,
+  department and designation and whether AIRA's email is the agent's Help Desk email (yes/no; the email itself is never
+  sent to the browser). The manager must tick "I have checked that this AIRA employee is the same person as this agent"
+  before "Confirm link" (`confirm_aira_link`, `verified=1` required by the server too). The server then checks again:
+  - the whole AIRA list is read (`hrms.read_directory_rows`, include_inactive, every page or nothing); the id must be
+    listed, not with two different sets of details, active, with a usable email; no other active employee may have the
+    same email (ambiguous); the id must not be linked to another agent; AIRA's detail record must give the same email;
+  - any failure (AIRA error, redirect, missing page, empty list, any of the above) refuses the confirmation with a
+    reason that never names the email, and stores nothing.
+  On success it saves Confirmed, the id, `aira_confirmed_by` (the manager), `aira_confirmed_on` and the fingerprint,
+  clears the suggestion and pause reason, and the agent's synced tasks follow. A personal AIRA email that differs from
+  the Help Desk email can be confirmed; the dialog warns about it. "Confirm a different employee" replaces a confirmed
+  id the same way; "Pause" asks for a reason (`pause_aira_link`); "Remove link" unlinks (`remove_aira_link`). Every
+  endpoint is POST, manager-only, and checks again inside `aira_link` and on save.
+- Email fingerprint: `aira_link.email_fingerprint` = `v1:` + HMAC-SHA256 of the email normalised by
+  `normalize_email` (Unicode NFKC, trimmed, lower case; exactly one `@` with text on both sides, no inner spaces, else
+  no fingerprint), keyed with HMAC-SHA256(site `encryption_key`, "helpdesk:aira-email-fingerprint:v1"). One-way, and
+  without the site key a list of guessed emails cannot be hashed and compared. `fingerprint_matches` compares in
+  constant time. Taken only at confirmation, from the email AIRA's list and detail record agree on. Never logged,
+  returned or shown. DECISION: if a site's encryption key changes, every fingerprint stops matching; Phase 3 must then
+  treat a mismatch as "needs review", which only removes access, never grants it.
+- Rules on save (`HDAgent.protect_aira_mapping`):
+  - Any change of an AIRA field by someone who is not an Agent Manager, System Manager or Administrator is refused
+    (`PermissionError`, through the desk, `frappe.client` or any API).
+  - Confirmed, `aira_employee_id`, the fingerprint and the confirmation details are accepted only from
+    `aira_link.confirm` (flag `from_aira_confirmation`), and only when the user is a manager, the status is Confirmed
+    with an id, the fingerprint has the `v1:` form, `aira_confirmed_by` is the current user, and no other AIRA field
+    changed. Choosing Confirmed or typing an id by hand is refused ("Use Confirm AIRA Link").
+  - By hand a manager may only pause a confirmed link (the id stays, access stops), step back to Suggested (only
+    when a suggestion exists) or choose Not linked; the latter two clear the id, fingerprint and confirmation. A paused
+    link grants nothing until it is confirmed again through the dialog, which takes a fresh fingerprint.
+  - Nobody types in the suggestion, `aira_record_id`, `aira_mapping_source` or `aira_mapped_on`.
+  - History: every link change adds a timeline note on the agent (confirmed for id X (was Y), paused with the reason,
+    suggested, removed (was id X)), never naming an email or the fingerprint, and the change is in the version
+    history (`track_changes`).
+- Hourly link check (Phase 3, 2026-12-24; `aira_verification.py`): the hourly job `aira_mapping.sync_aira_employee_ids`
+  (still only when `PBT_TASK_SYNC` is on) holds a file lock (`helpdesk_aira_hourly`; a run that finds it taken does
+  nothing), reads AIRA's whole list once (`hrms.read_directory_rows`, include_inactive, every page or nothing), checks
+  every Confirmed link against it (active agent or not, so a reactivated agent is never let back in on stale data),
+  then runs the suggestion match below on the same read. A link stays Confirmed only while AIRA lists, under the
+  confirmed id, one active record whose email matches the stored fingerprint and no other active employee has that
+  email. Otherwise it is paused at once, with a fixed reason (no id, email or name in it):
+  - `id_changed`: the confirmed email is now listed under another id (corrected id, possibly reused);
+  - `conflict`: the id is listed twice with different details, or another active employee has the same email;
+  - `inactive`: the id is listed as inactive;
+  - `email_changed`: the id's email no longer matches the fingerprint, or the fingerprint cannot be checked (none
+    stored, or taken under another site encryption key);
+  - `missing`: the id is absent from two complete reads. Absent from the first complete, non-empty read (and the
+    person not listed under another id) → exactly one more complete read; listed there → judged on that read (kept if
+    it matches, paused for the change otherwise); absent again → paused. An error, redirect, 429, missing page or
+    empty list in the second read is no evidence: those links stay as they are until the next hour, and one
+    counts-only "AIRA link check: second read failed" Error Log is written. A failed, incomplete or empty first read
+    changes nothing at all (no second read, no suggestions).
+  Pausing (`pause_link`, flag `from_aira_verification`, which may only turn Confirmed into Paused with a reason)
+  keeps the id, fingerprint and confirmation, adds the timeline note, and the agent's synced tasks become unassigned
+  (managers only) with comments and files kept. It skips a link a manager changed since the read. Nothing in the
+  check confirms, relinks or changes an id or fingerprint; a paused link comes back only through Confirm AIRA Link.
+  "AIRA link check: links paused" Error Log: counts per reason only. AIRA requests per hour: one full read, plus one
+  more only when a confirmed id was missing (each read is one request per 100 employees).
+- Limits on managers' checks (`aira_link`): each manager may run 20 Check in AIRA / Confirm actions per clock hour
+  (`USER_ACTION_LIMIT`, refused before AIRA is asked), and all managers' checks together may send 300 AIRA requests
+  per clock hour (`MANUAL_REQUEST_LIMIT`, counted before every request, half of AIRA's 600 per key, the rest left
+  for the hourly job). A check that hits a limit is refused and stores nothing; the verification itself is
+  unchanged (still a fresh complete read and the detail record).
+- Hourly match (`aira_mapping.run_matching`, in the same hourly job, on the same read): reads AIRA's employee list
+  completely with `include_inactive=true` (`hrms.get_employee_directory` keeps only `employee_id`, `email`,
+  `is_active`; any page error, an error body or more than 50 pages → nothing changes) and only **suggests**: an active
+  agent whose status is Not linked gets `aira_suggested_employee_id` and status Suggested when exactly one active AIRA
+  employee has the user's email, ignoring case. It never writes `aira_employee_id` or any confirmation (the controller
+  refuses that even with its flag), and never changes a Suggested, Confirmed or Paused link. An email shared by two
+  active employees suggests nobody (ambiguous); an id already held by another agent is never suggested (conflict).
+  The earlier missing-run counting and id swapping are gone with automatic linking.
+- Empty list: an AIRA success with no usable employee changes nothing and returns `empty_list`; the hourly job logs
+  "AIRA employee matching skipped: empty employee list".
+- Review log (`report_review_counts`): `awaiting_confirmation` (Suggested agents), `confirmed_review` (Confirmed
+  links whose id AIRA no longer lists as active with the user's email), `ambiguous`, `conflicts` and
+  `unmatched_active` (active agents with no link and no AIRA employee for their email) are logged as one "AIRA
+  employee matching: agents need review" Error Log, counts only, never emails, names or ids; the same counts once
+  (DefaultValue `hd_aira_review_counts`), any change logs again. Counting changes no link. Pausing a link on such a
+  change is Phase 3.
+- Connection check (`aira_connection_check.check_aira`, run by hand with
+  `bench --site <site> execute helpdesk.integrations.external.aira_connection_check.check_aira`): with
+  `HRMS_API_BASE_URL` and `HRMS_API_KEY` set, sends exactly one `GET /api/external/employees/?page=1&page_size=1` (no
+  retry, redirects not followed so the key never goes elsewhere) and returns only the HTTP status, AIRA's status word,
+  the paging numbers and the field names. No value from the answer is returned, logged, cached or stored; network
+  errors show only their type. Without both settings it sends nothing. Not whitelisted and not scheduled. Not yet run
+  against AIRA (2026-12-23).
+- Reassignment: when an agent's id, link status or active flag changes, `HDAgent.reassign_pbt_tasks` enqueues
+  `pbt_task_sync.reassign_tasks` (after commit) for the old and new ids and the agent's user. Each synced task is saved
+  again only if its expected assignee differs. Helpdesk tasks are never touched, including a Helpdesk task given an
+  HRMS employee earlier: its assignee was chosen when it was assigned (Phase 4 decides whether that follows the link).
+- Upgrade (patch `require_confirmed_aira_links`, post-model-sync, idempotent): every agent with an `aira_employee_id`
+  but no Confirmed or Paused status (that is, every id set before, automatically or by hand) becomes Suggested with the
+  old id as `aira_suggested_employee_id`, its `aira_employee_id` is cleared, and its synced tasks are re-checked
+  (so they become unassigned). `aira_mapping_source` and `aira_mapped_on` are kept as history and the save is in the
+  version history; no confirmation and no fingerprint is filled in, so a manager must confirm each one. Agents without
+  an id end up Not linked. The old DefaultValue `hd_aira_missing_runs` is deleted. Confirmed and Paused links are never
+  touched, so running it again changes nothing.
+
+### Daily check for deleted tasks and renames
+
+`reconcile_tasks` reads the complete project list (`GET /api/v1/projects/`), then for each project that still has open
+synced tasks reads every page of `GET /api/v1/projects/{id}/tasks/` (all statuses).
+
+- A synced task missing from that list is set to **Cancelled**, `pbt_removed_on` is set and the comment "Removed from
+  Project Budgeting" is added; its comments, emails and files stay. Completed tasks that are still listed are untouched.
+- A list is trusted only if every page was read, `count` was the same on every page and equals the rows received, and no
+  task appeared twice (a task moving between pages while they are read is caught this way). Otherwise the project is
+  skipped. An API error stops the run (and pauses the jobs); a request limit stops it. Neither cancels anything.
+- A project is treated as deleted only if its task list answers 404 **and** it is missing from the complete project list;
+  then all its synced tasks are cancelled. A 404 for a project still listed is skipped.
+- The same pass upserts listed tasks that are missing here or newer in PBT (repairing anything the feed passed over) and
+  takes the project name from the project list and the milestone name from the task rows, so renames arrive within a
+  day. After PBT's next release renames also change `updated_at`, so the feed brings them within five minutes and this
+  pass finds nothing to rename.
+- Projects are checked in id order from where the last run stopped (`hd_pbt_reconcile_after`), so a request limit never
+  starves the last projects. A cancelled task that PBT lists again (newer `updated_at`) is restored by the feed.
+
+### Request budget, pauses and errors
+
+- Hourly limit, for **every** PBT request from this site: `pbt.request` is the only path to PBT (feed, daily check, the
+  task form's project list and the per-save project lookup), and it calls `pbt.reserve_request` before each HTTP attempt,
+  retries included. That records the request in a Redis sorted set covering a **rolling** hour and refuses it beyond
+  `HOURLY_LIMIT` = 1,100 (`JOB_HOURLY_LIMIT` = 900 while a scheduled job runs, via `pbt.as_scheduled_job`). Check and
+  record are one Lua script, so concurrent workers and web requests cannot pass the limit together. A refused request is
+  never sent: the job stops quietly (no pause, no log); a staff lookup gets "PBT request limit for this hour reached, try
+  again in a few minutes".
+- Per-run caps: 50 requests per feed run, 300 per daily check.
+- Worst case in any 60 minutes: feed 12 runs × 50 = 600 (runs never overlap: one file lock for all PBT jobs; a run that
+  finds the lock taken sends nothing) + daily check 300 = 900 = `JOB_HOURLY_LIMIT`, so the jobs fit exactly. Staff get at
+  least 1,100 − 900 = 200 and at most 1,100 when the jobs are idle. Total ≤ 1,100 < PBT's 1,200 in every rolling hour,
+  and therefore in every clock hour too. Normal running: one request per feed run (12 an hour). AIRA requests are another
+  server and are not counted here: AIRA allows 600 an hour per key; the hourly match uses one request per 100
+  employees (at most 50), and staff task-form lookups a few more.
+- Assumptions: this Helpdesk site is the only caller of PBT's Helpdesk endpoints from its IP (PBT counts per IP; other
+  systems use other endpoints with separate limits, as PBT confirmed); the Redis cache is not flushed (a flush forgets the
+  last hour's requests, so for that hour the guarantee is not kept).
+- 401/403: jobs paused for an hour, one Error Log entry, no retry in between. 429: one retry in the same request when PBT
+  asks for at most 5 seconds; otherwise paused for `data.retry_after_seconds` (1 minute to 1 hour, 10 minutes if absent).
+  400, 5xx, timeouts and no answer: paused 5, 10, 20, 40 minutes, then hourly, reset by the next success. Pause and
+  failure count live in Redis; `bench --site <site> execute helpdesk.integrations.external.pbt_task_sync.resume` clears a
+  pause (for example after replacing a key). The cursor never moves on an error.
+- Logs carry the safe message and the HTTP status only: never the URL, the key or PBT's response body. One task that
+  fails is rolled back to a savepoint, logged ("PBT task sync: task N skipped") and skipped; the daily check retries it.
+
+### Read-only and protection
+
+- `HDTask.protect_pbt_task` refuses any save of a task that has, or had, a `pbt_task_id` unless the sync sets
+  `flags.from_pbt_sync`: the task APIs, bulk assign, bulk status, `frappe.client`, data import and the desk form cannot
+  change it, and nobody can create or convert a PBT task. `HDTask.protect_pbt_task_deletion` refuses deleting one (it
+  would only come back at PBT's next change; a deleted PBT task is cancelled by the daily check instead).
+- `get_task` answers `permissions.write` and `permissions.delete` false, `permissions.attach` true, `allowed_statuses`
+  empty and `source_url` = the task's page in PBT. The task page shows "This task comes from Project Budgeting and can
+  only be changed there." with an "Open in Project Budgeting" link, or "This task was deleted in Project Budgeting, so it
+  was cancelled here." Comments go through `add_comment` (read access); files need write access on the record.
+- Skipped for synced tasks: the per-save PBT project and HRMS employee lookups, the date order check, the status
+  transition table, the creator as default assignee, every notification and the daily overdue reminder.
 
 ## Migration note
 
 The new external-reference fields need `bench migrate` (adds seven nullable `varchar` columns and two indexes to
 `tabHD Task`; no data is rewritten).
 
+
+The Project Budgeting sync adds nullable columns only: on `tabHD Task` the PBT fields (unique index on `pbt_task_id`,
+index on `pbt_updated_at`), `pbt_removed_on` and a longer `subject` (varchar 140 → 255); on `tabHD Agent`
+`aira_employee_id` (unique), `aira_mapping_source` and `aira_mapped_on`, and since 2026-12-23 `aira_link_status` (default
+Not linked), `aira_suggested_employee_id`, `aira_pause_reason`, `aira_confirmed_by`, `aira_confirmed_on`,
+`aira_email_fingerprint` and `aira_record_id`, with the patch `require_confirmed_aira_links` that turns earlier ids into
+suggestions (see above). Rolling back the code leaves these columns
+harmless, but synced tasks would then become editable: cancel or delete them (`source = "Project Budgeting"`) first, or
+restore the database backup taken before migrating.
 
 The status `Open` was renamed `Planned`; patch `rename_task_open_status_to_planned` updates existing tasks so they stay
 saveable.
@@ -216,6 +496,11 @@ Tests need a throwaway site, never the live one:
 ```bash
 bench --site <test-site> run-tests --module helpdesk.api.test_task
 ```
+
+The bench needs Frappe's dev dependencies (`bench setup requirements --dev`, as `deploy/bootstrap/bootstrap.sh` and CI
+do): Frappe's `freeze_time` imports `freezegun` (`[tool.bench.dev-dependencies]` in Frappe's `pyproject.toml`), which
+the production image does not contain. In a container from the production image, `env/bin/pip install "freezegun~=1.5.5"`
+is enough.
 
 The module also asserts ticket independence: no `ticket`, `customer` or `reference_ticket` field exists, a task
 lifecycle leaves tickets unchanged, and creating a ticket creates no tasks.

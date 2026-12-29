@@ -2,6 +2,10 @@
 .env
 .env.*
 !.env.example
+# any real env file anywhere (production.env, staging.env, shared.env, ...); templates end in .env.example and stay tracked
+*.env
+# tracked version pins, not secrets (ADR-002)
+!deploy/versions.env
 *.pem
 *.key
 *.sqlite
@@ -55,3 +59,6 @@ deploy/docker/compose/isolated/edge/generated/
 deploy/env/cutover/
 deploy/env/shared/sources.json.bak.*
 deploy/env/isolated/LOGINS.txt
+
+# Local Helpdesk preview only (image tags + env_file apps/.env): never commit
+deploy/docker/compose/isolated/helpdesk-integrations.override.yaml

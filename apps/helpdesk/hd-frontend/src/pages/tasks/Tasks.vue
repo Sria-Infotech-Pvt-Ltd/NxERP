@@ -12,6 +12,7 @@
       </template>
       <template #right-header>
         <Button
+          v-if="!authStore.isRestrictedEmployee"
           class="rtl:flex-row-reverse"
           :label="__('Create')"
           theme="gray"
@@ -72,6 +73,7 @@ import IndicatorIcon from "@/components/icons/IndicatorIcon.vue";
 import ViewBreadcrumbs from "@/components/ViewBreadcrumbs.vue";
 import ViewModal from "@/components/ViewModal.vue";
 import { currentView, useView } from "@/composables/useView";
+import { useAuthStore } from "@/stores/auth";
 import { useUserStore } from "@/stores/user";
 import { __ } from "@/translation";
 import { View } from "@/types";
@@ -104,6 +106,7 @@ import {
 const router = useRouter();
 const route = useRoute();
 const { getUser } = useUserStore();
+const authStore = useAuthStore();
 
 const {
   getCurrentUserViews,

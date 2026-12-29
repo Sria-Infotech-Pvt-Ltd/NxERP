@@ -10,6 +10,19 @@
   "agent_name",
   "user_image",
   "is_active",
+  "aira_section",
+  "aira_link_status",
+  "aira_employee_id",
+  "aira_suggested_employee_id",
+  "aira_pause_reason",
+  "column_break_aira",
+  "aira_confirmed_by",
+  "aira_confirmed_on",
+  "aira_email_fingerprint",
+  "aira_record_id",
+  "aira_mapping_source",
+  "aira_mapped_on",
+  "availability_section",
   "availability",
   "availability_changed_on",
   "availability_changed_by"
@@ -31,6 +44,11 @@
    "reqd": 1
   },
   {
+   "fieldname": "user_image",
+   "fieldtype": "Attach Image",
+   "label": "Image"
+  },
+  {
    "default": "1",
    "fieldname": "is_active",
    "fieldtype": "Check",
@@ -38,9 +56,94 @@
    "label": "Is Active"
   },
   {
-   "fieldname": "user_image",
-   "fieldtype": "Attach Image",
-   "label": "Image"
+   "collapsible": 0,
+   "fieldname": "aira_section",
+   "fieldtype": "Section Break",
+   "label": "AIRA HRMS link"
+  },
+  {
+   "default": "Not linked",
+   "fieldname": "aira_link_status",
+   "fieldtype": "Select",
+   "label": "AIRA Link Status",
+   "options": "Not linked\nSuggested\nConfirmed\nPaused",
+   "in_standard_filter": 1,
+   "description": "Not linked and Suggested grant nothing. Confirmed: an Agent Manager checked the employee in AIRA and confirmed the AIRA Employee ID below; the agent receives that employee's Project Budgeting tasks while active. Paused: the ID is kept but grants nothing until an Agent Manager confirms it again. Changed only with the AIRA Link buttons, by an Agent Manager.",
+   "read_only": 1
+  },
+  {
+   "description": "The AIRA HRMS employee ID an Agent Manager confirmed for this agent (kept while Paused). Set only by Confirm AIRA Link, after AIRA is checked.",
+   "fieldname": "aira_employee_id",
+   "fieldtype": "Data",
+   "label": "AIRA Employee ID",
+   "unique": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "aira_suggested_employee_id",
+   "fieldtype": "Data",
+   "label": "Suggested AIRA Employee ID",
+   "read_only": 1,
+   "description": "A candidate for an Agent Manager to check, from the hourly email match with AIRA or from an earlier unconfirmed ID. Grants nothing."
+  },
+  {
+   "depends_on": "eval:doc.aira_link_status=='Paused'",
+   "fieldname": "aira_pause_reason",
+   "fieldtype": "Small Text",
+   "label": "AIRA Pause Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_aira",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "aira_confirmed_by",
+   "fieldtype": "Link",
+   "label": "AIRA Link Confirmed By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "aira_confirmed_on",
+   "fieldtype": "Datetime",
+   "label": "AIRA Link Confirmed On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "aira_email_fingerprint",
+   "fieldtype": "Data",
+   "label": "AIRA Email Fingerprint",
+   "read_only": 1,
+   "hidden": 1,
+   "description": "Keyed one-way hash (HMAC-SHA256) of the AIRA email at confirmation, to notice a later email change without storing the email. Set only by Confirm AIRA Link; readable by System Managers only.",
+   "permlevel": 1
+  },
+  {
+   "fieldname": "aira_record_id",
+   "fieldtype": "Data",
+   "label": "AIRA Record ID",
+   "read_only": 1,
+   "description": "AIRA's permanent internal record ID, once AIRA's API provides it. Empty until then."
+  },
+  {
+   "description": "History from before AIRA links needed confirmation: how the earlier AIRA Employee ID was set. Grants nothing.",
+   "fieldname": "aira_mapping_source",
+   "fieldtype": "Select",
+   "label": "AIRA ID Set By (before confirmation)",
+   "options": "\nAutomatic\nManual",
+   "read_only": 1
+  },
+  {
+   "fieldname": "aira_mapped_on",
+   "fieldtype": "Datetime",
+   "label": "AIRA ID Changed On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "availability_section",
+   "fieldtype": "Section Break",
+   "label": "Availability"
   },
   {
    "fieldname": "availability",
@@ -64,7 +167,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-28 12:00:00.000000",
+ "modified": "2026-12-23 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Helpdesk",
  "name": "HD Agent",
@@ -92,6 +195,11 @@
    "role": "Agent",
    "share": 1,
    "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager"
   }
  ],
  "row_format": "Dynamic",
