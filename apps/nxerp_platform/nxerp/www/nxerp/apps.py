@@ -1,4 +1,5 @@
-"""/nxerp/apps: the launcher. Lists ONLY the apps the signed-in user may use.
+"""/nxerp/apps: the launcher. Lists the apps the signed-in user may use, then the linked products (links to separate
+applications on their own sites, with their own sign-in; NXDESK grants no access to them).
 
 Guests go to /login. A user with fewer than two apps has no use for a launcher and is sent where the
 router would send them. The list comes from `nxerp.routing.landing_for` (which wraps
@@ -9,7 +10,7 @@ matches what is enforced.
 import frappe
 from frappe import _
 
-from nxerp import registry, routing
+from nxerp import public_catalog, registry, routing
 
 no_cache = True
 
@@ -29,5 +30,8 @@ def get_context(context):
 	context.show_sidebar = False
 	context.title = _("Applications")
 	context.apps = landing["apps"]
+	# linked products (separate applications on their own sites, own sign-in): shown to every signed-in user as plain links.
+	# NXDESK grants no access to them; their own login decides (owner decision 2026-12-18).
+	context.linked = public_catalog.linked(tuple(e.key for e in registry.catalogue_entries()))
 	context.identity_site = registry.site_role() == "identity"
 	context.full_name = frappe.utils.get_fullname(user)

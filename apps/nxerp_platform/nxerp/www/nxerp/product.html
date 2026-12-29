@@ -18,6 +18,9 @@
 					{% if product.upcoming %}
 					{% if nx.support_url %}<a class="nxp-cta nxp-cta--primary" href="{{ nx.support_url | e }}" target="_blank" rel="noopener noreferrer">{{ _("Ask about it") }}</a>{% else %}<a class="nxp-cta nxp-cta--primary" href="/get-in-touch">{{ _("Get in touch") }}</a>{% endif %}
 					<a class="nxp-button nxp-cta" href="{{ nx.products_href | e }}">{{ _("All products") }}</a>
+					{% elif product.linked %}
+					<a class="nxp-cta nxp-cta--primary" href="{{ product.external_url | e }}" rel="noopener">{{ _("Get started") }}</a>
+					<a class="nxp-button nxp-cta" href="{{ product.external_url | e }}" rel="noopener">{{ _("Log in") }}</a>
 					{% elif product.held %}
 					<a class="nxp-cta nxp-cta--primary" href="{{ product.open_href | e }}">{{ _("Open application") }}</a>
 					{% elif nx.guest %}
@@ -31,14 +34,16 @@
 			</div>
 			<aside class="nxp-panel" aria-labelledby="glance">
 				<div class="nxp-panel-head">
-					<span class="nxp-mark{% if product.upcoming %} nxp-mark--dark{% endif %}">{% if product.upcoming and product.mark %}<img src="{{ product.mark | e }}" alt="" />{% elif product.logo %}<img src="{{ product.logo | e }}" alt="" />{% endif %}</span>
+					<span class="nxp-mark{% if product.upcoming or product.linked %} nxp-mark--dark{% endif %}">{% if product.mark %}<img src="{{ product.mark | e }}" alt="" />{% elif product.logo %}<img src="{{ product.logo | e }}" alt="" />{% endif %}</span>
 					<h2 id="glance">{% if product.upcoming %}{{ _("Planned scope") }}{% else %}{{ _("At a glance") }}{% endif %}</h2>
 				</div>
+				{% if product.features %}
 				<ul class="nxp-checks">
 					{% for feature in product.features %}
 					<li><span class="nxp-check"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><span>{{ feature | e }}</span></li>
 					{% endfor %}
 				</ul>
+				{% endif %}
 			</aside>
 		</div>
 
@@ -46,6 +51,33 @@
 		<section class="nxp-band nxp-notice" aria-labelledby="soon-h">
 			<h2 class="nxp-h2" id="soon-h">{{ _("Not available yet") }}</h2>
 			<p class="nxp-section-sub">{{ _("{0} is announced and not installed on this site. Once it is installed, it appears in the launcher for the people your administrator gives access to. There is nothing to sign up for today.").format(product.title) | e }}</p>
+		</section>
+		{% elif product.linked %}
+		<section aria-labelledby="steps">
+			<div class="nxp-section-head"><h2 class="nxp-h2" id="steps">{{ _("Get started in three steps") }}</h2></div>
+			<ol class="nxp-steps">
+				<li style="--i: 0">
+					<div class="nxp-card">
+						<span class="nxp-step-no" aria-hidden="true">1</span>
+						<h3>{{ _("Open {0}").format(product.title) | e }}</h3>
+						<p>{{ _("It runs on its own site. Use the buttons above to go there.") }}</p>
+					</div>
+				</li>
+				<li style="--i: 1">
+					<div class="nxp-card">
+						<span class="nxp-step-no" aria-hidden="true">2</span>
+						<h3>{{ _("Sign in there") }}</h3>
+						<p>{{ _("{0} has its own sign-in for now, separate from your NXDESK account.").format(product.title) | e }}</p>
+					</div>
+				</li>
+				<li style="--i: 2">
+					<div class="nxp-card">
+						<span class="nxp-step-no" aria-hidden="true">3</span>
+						<h3>{{ _("Ask for an account") }}</h3>
+						<p>{{ _("No account yet? Your administrator can create one for you.") }}</p>
+					</div>
+				</li>
+			</ol>
 		</section>
 		{% else %}
 		<section aria-labelledby="steps">

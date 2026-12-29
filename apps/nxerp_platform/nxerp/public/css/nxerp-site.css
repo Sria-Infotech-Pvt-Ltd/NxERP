@@ -234,10 +234,10 @@
 .nxp-h3 { margin: 0; font-size: 1.3rem; font-weight: 650; letter-spacing: -.02em; color: var(--ink-gray-9); }
 
 /* tile variants */
-.nxp-grid--3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 19rem)); }
+/* at most three per row; an incomplete last row is centred (flex, because a grid would leave it on the left) */
+.nxp-grid--3 { display: flex; flex-wrap: wrap; justify-content: center; max-width: calc(3 * 19rem + 2 * 1.5rem); margin-inline: auto; }
+.nxp-grid--3 > li { flex: 0 1 19rem; min-width: min(100%, 17rem); }
 .nxp-tile .nxp-tile-title { display: flex; align-items: center; flex-wrap: wrap; gap: .1rem; }
-.nxp-mark--dark { background: var(--brand-charcoal); border-color: color-mix(in srgb, var(--brand-amber) 35%, var(--outline-gray-2)); }
-.nxp-mark--dark img { width: 3.3rem; height: 3.3rem; border-radius: .4rem; }
 .nxp-tile--soon { border-style: dashed; }
 .nxp-tile--soon .nxp-arrow { opacity: .7; }
 

@@ -10,7 +10,7 @@
 		<section class="nxp-hero">
 			<p class="nxp-eyebrow">{{ nx.name | e }}</p>
 			<h1 class="nxp-title">{{ _("Your business applications, in one place") }}</h1>
-			<p class="nxp-sub">{{ _("One sign-in for the applications your team uses, with access that follows each person's role.") }}</p>
+			<p class="nxp-sub">{{ _("The applications your team uses, in one place, with access that follows each person's role.") }}</p>
 			<p class="nxp-actions nxp-actions--cta">
 				{% if nx.guest %}
 				<a class="nxp-cta nxp-cta--primary" href="{{ nx.products_href | e }}">{{ _("Explore products") }}</a>
@@ -21,7 +21,7 @@
 				{% endif %}
 			</p>
 			<ul class="nxp-chips" aria-label="{{ _('Highlights') }}">
-				<li><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.key }}</svg>{{ _("One sign-in") }}</li>
+				<li><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.grid }}</svg>{{ _("Apps in one place") }}</li>
 				<li><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.shield }}</svg>{{ _("Access by role") }}</li>
 				<li><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.lock }}</svg>{{ _("Checked on the server") }}</li>
 				<li><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.sun }}</svg>{{ _("Light and dark") }}</li>
@@ -32,7 +32,7 @@
 			<div class="nxp-section-head">
 				<p class="nxp-kicker">{{ _("Products") }}</p>
 				<h2 class="nxp-h2" id="home-products">{{ _("Applications on the platform") }}</h2>
-				<p class="nxp-section-sub">{{ _("What is installed today, and what is announced for next.") }}</p>
+				<p class="nxp-section-sub">{{ _("The applications on the platform today, including the ones on their own sites.") }}</p>
 			</div>
 			<ul class="nxp-grid nxp-grid--3">
 				{% for p in products %}
@@ -68,8 +68,8 @@
 				<li style="--i: 0">
 					<div class="nxp-card">
 						<span class="nxp-icon"><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons.key }}</svg></span>
-						<h3>{{ _("One sign-in") }}</h3>
-						<p>{{ _("Use the same account for every application you are given.") }}</p>
+						<h3>{{ _("Sign in per application") }}</h3>
+						<p>{{ _("Each application has its own sign-in for now.") }}</p>
 					</div>
 				</li>
 				<li style="--i: 1">

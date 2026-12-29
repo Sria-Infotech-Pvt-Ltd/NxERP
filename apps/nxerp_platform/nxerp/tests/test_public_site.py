@@ -266,6 +266,17 @@ class TestPublicSite(IntegrationTestCase):
 		self.assertNotIn("nxerp-site.css", self.page("/login").text)
 
 
+	def test_the_launcher_lists_linked_products_as_links_to_their_own_sites(self):
+		"""Owner decision 2026-12-18: every signed-in user who reaches the launcher sees the linked products after their own apps."""
+		from nxerp import public_catalog
+
+		html = self.page("/nxerp/apps", self.both).text
+		self.assertEqual(re.findall(r'data-linked="([^"]+)"', html), [item.key for item in public_catalog.LINKED])
+		for item in public_catalog.LINKED:
+			self.assertIn(f'href="{item.url}"', html, item.key)
+		self.assertIn("Opens its own site", html)
+
+
 if __name__ == "__main__":
 	unittest.main()
 
@@ -288,7 +299,7 @@ class TestIdentitySiteCatalogue(IntegrationTestCase):
 		self.addCleanup(conf.stop)
 		self.addCleanup(peers.stop)
 
-	def test_peers_are_listed_with_links_to_their_own_sites_and_aira_stays_coming_soon(self):
+	def test_peers_are_listed_with_links_to_their_own_sites_and_linked_products_open_nothing_in_nxdesk(self):
 		self.identity()
 		by_key = {p["key"]: p for p in public_site.products()}
 		self.assertIn("helpdesk", by_key)
@@ -296,10 +307,11 @@ class TestIdentitySiteCatalogue(IntegrationTestCase):
 		self.assertEqual(by_key["helpdesk"]["page_href"], "https://hd.example.test/products/helpdesk")
 		self.assertTrue(by_key["erpnext"]["signup_href"].startswith("https://erp.example.test/signup?app="))
 		self.assertTrue(by_key["erpnext"]["login_href"].startswith("https://erp.example.test/login"))
-		aira = [p for p in by_key.values() if p.get("upcoming")]
+		linked = [p for p in by_key.values() if p.get("linked")]
 		self.assertTrue(
-			aira and all(p["open_href"] is None for p in aira), "an announced product has no link into an app"
+			linked and all(p["open_href"] is None for p in linked), "a linked product has no link into an NXDESK app"
 		)
+		self.assertTrue(all(p["external_url"].startswith("https://") for p in linked))
 
 	def test_the_strict_lookups_used_by_sign_up_and_requests_are_unchanged(self):
 		self.identity()
@@ -315,3 +327,45 @@ class TestIdentitySiteCatalogue(IntegrationTestCase):
 		self.assertTrue(
 			all(p["page_href"].startswith("/") for p in public_site.products() if not p.get("upcoming"))
 		)
+
+
+class TestPublicPagesOnAppSites(unittest.TestCase):
+	"""On an app site with `nxerp_public_site_url`, the NXDESK public pages send the visitor to the NXDESK site."""
+
+	def run_with(self, conf, path="/products/helpdesk", query=b""):
+		from types import SimpleNamespace
+		from unittest.mock import patch
+
+		frappe.local.flags.redirect_location = None
+		request = SimpleNamespace(path=path, query_string=query)
+		with patch.dict(frappe.conf, conf), patch.object(frappe.local, "request", request, create=True):
+			try:
+				public_site.send_to_public_site()
+			except frappe.Redirect as redirect:
+				return redirect.http_status_code, frappe.local.flags.redirect_location
+		return None, None
+
+	def test_an_app_site_with_the_setting_sends_the_same_page_to_the_nxdesk_site(self):
+		conf = {"nxerp_site_role": "app", "nxerp_public_site_url": "https://id.example.test", "developer_mode": 0}
+		self.assertEqual(self.run_with(conf), (302, "https://id.example.test/products/helpdesk"))
+		self.assertEqual(
+			self.run_with(conf, "/platform", b"ref=hd"), (302, "https://id.example.test/platform?ref=hd")
+		)
+
+	def test_without_the_setting_or_on_other_sites_nothing_changes(self):
+		for conf in (
+			{"nxerp_site_role": "app", "nxerp_public_site_url": ""},
+			{"nxerp_site_role": "identity", "nxerp_public_site_url": "https://id.example.test"},
+			{"nxerp_site_role": "", "nxerp_public_site_url": "https://id.example.test"},
+		):
+			self.assertEqual(self.run_with(conf), (None, None), conf)
+
+	def test_an_invalid_address_is_ignored(self):
+		for url in (
+			"javascript:alert(1)",
+			"https://id.example.test/path",
+			"https://user@id.example.test",
+			"http://id.example.test",
+		):
+			conf = {"nxerp_site_role": "app", "nxerp_public_site_url": url, "developer_mode": 0}
+			self.assertEqual(self.run_with(conf), (None, None), url)

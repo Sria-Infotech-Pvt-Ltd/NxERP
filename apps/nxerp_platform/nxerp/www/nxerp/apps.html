@@ -17,7 +17,7 @@
 		})();
 	</script>
 	<link rel="stylesheet" href="/assets/nxerp/css/nxerp-theme.css" />
-	<link rel="stylesheet" href="/assets/nxerp/css/nxerp-platform.css?v=9" />
+	<link rel="stylesheet" href="/assets/nxerp/css/nxerp-platform.css?v=11" />
 </head>
 <body class="nxp-body">
 	<a class="nxp-skip" href="#apps">{{ _("Skip to applications") }}</a>
@@ -53,9 +53,22 @@
 				</a>
 			</li>
 			{% endfor %}
+			{% for item in linked %}
+			<li style="--i: {{ apps | length + loop.index0 }}">
+				<a class="nxp-tile" href="{{ item.url | e }}" rel="noopener" data-linked="{{ item.key | e }}">
+					<span class="nxp-mark nxp-mark--dark">{% if item.mark %}<img src="{{ item.mark | e }}" alt="" />{% elif item.logo %}<img src="{{ item.logo | e }}" alt="" />{% endif %}</span>
+					<span class="nxp-tile-body">
+						<span class="nxp-tile-title">{{ item.title | e }}</span>
+						<span class="nxp-tile-cta">{{ _("Opens its own site") }}</span>
+					</span>
+					<svg class="nxp-arrow" viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+				</a>
+			</li>
+			{% endfor %}
 		</ul>
+		{% if linked %}<p class="nxp-sub nxp-linked-note">{{ _('Applications marked "Opens its own site" have their own sign-in.') }}</p>{% endif %}
 	</main>
-	<footer class="nxp-footer">{{ _("One sign-in for all your applications.") }}</footer>
+	<footer class="nxp-footer">{{ _("All your business applications in one place.") }}</footer>
 	<script>
 		(function () {
 			var dark = document.documentElement.getAttribute("data-theme") === "dark";

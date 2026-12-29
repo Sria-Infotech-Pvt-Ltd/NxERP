@@ -56,7 +56,7 @@
 					<tr>
 						{% for cell in row %}
 						{% if loop.first %}<th scope="row">{{ cell | e }}</th>
-						{% elif cell in ("Available", "Coming soon") %}<td><span class="nxp-soon nxp-soon--flat{% if cell == 'Available' %} nxp-soon--on{% endif %}">{{ cell | e }}</span></td>
+						{% elif cell in ("Available", "Linked", "Coming soon") %}<td><span class="nxp-soon nxp-soon--flat{% if cell == 'Available' %} nxp-soon--on{% endif %}">{{ cell | e }}</span></td>
 						{% else %}<td>{{ cell | e }}</td>{% endif %}
 						{% endfor %}
 					</tr>

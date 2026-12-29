@@ -118,6 +118,9 @@ html::after {
 
 .nxp-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.5rem; justify-content: center; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 19rem)); }
 .nxp-grid > li { display: flex; animation: nxp-rise .5s cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 70ms); }
+/* launcher only: at most three per row, an incomplete last row centred (flex, because a grid leaves it on the left) */
+#apps.nxp-grid { display: flex; flex-wrap: wrap; justify-content: center; max-width: calc(3 * 19rem + 2 * 1.5rem); margin-inline: auto; }
+#apps.nxp-grid > li { flex: 0 1 19rem; min-width: min(100%, 17rem); }
 .nxp-tile {
 	position: relative; overflow: hidden; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 1.6rem; min-height: 13rem;
 	padding: 1.5rem; border-radius: 1.25rem; isolation: isolate;
@@ -148,6 +151,10 @@ html::after {
 	box-shadow: inset 0 1px 0 color-mix(in srgb, var(--brand-paper) 60%, transparent), 0 3px 8px var(--nxp-shadow-soft);
 }
 .nxp-mark img { width: 2.9rem; height: 2.9rem; object-fit: contain; border-radius: .6rem; }
+/* the mark of a linked or announced product (its artwork is made for a dark tile) */
+.nxp-mark--dark { background: var(--brand-charcoal); border-color: color-mix(in srgb, var(--brand-amber) 35%, var(--outline-gray-2)); }
+.nxp-mark--dark img { width: 3.3rem; height: 3.3rem; border-radius: .4rem; }
+.nxp-linked-note { margin: 1.75rem auto 0; text-align: center; font-size: .95rem; }
 .nxp-tile-body { margin-top: auto; width: 100%; display: flex; flex-direction: column; gap: .25rem; padding-right: 3rem; }
 .nxp-tile-title { font-family: "NX Inter", "Inter", system-ui, sans-serif; font-weight: 700; font-size: 1.35rem; letter-spacing: -.015em; }
 .nxp-tile-cta { font-size: .88rem; color: var(--ink-gray-5); }

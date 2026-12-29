@@ -1,7 +1,8 @@
-{#- One product tile (Home and Products). Reads `p` (nxerp.public_site.present / present_upcoming). The markup follows the launcher tile.
-    An announced product that is not installed (`p.upcoming`) is marked "Coming soon" and links to its information page only. -#}
-<a class="nxp-tile{% if p.upcoming %} nxp-tile--soon{% endif %}" href="{{ p.href | e }}" {% if p.upcoming %}data-upcoming{% else %}data-product{% endif %}="{{ p.key | e }}">
-	<span class="nxp-mark{% if p.upcoming %} nxp-mark--dark{% endif %}">{% if p.upcoming and p.mark %}<img src="{{ p.mark | e }}" alt="" />{% elif p.logo %}<img src="{{ p.logo | e }}" alt="" />{% endif %}</span>
+{#- One product tile (Home and Products). Reads `p` (nxerp.public_site.present / present_linked / present_upcoming). The markup follows the launcher tile.
+    An announced product that is not installed (`p.upcoming`) is marked "Coming soon" and links to its information page only.
+    A linked product (`p.linked`, a separate application on its own site) links to its information page, which links on to that site. -#}
+<a class="nxp-tile{% if p.upcoming %} nxp-tile--soon{% endif %}" href="{{ p.href | e }}" {% if p.upcoming %}data-upcoming{% elif p.linked %}data-linked{% else %}data-product{% endif %}="{{ p.key | e }}">
+	<span class="nxp-mark{% if p.upcoming or p.linked %} nxp-mark--dark{% endif %}">{% if p.mark %}<img src="{{ p.mark | e }}" alt="" />{% elif p.logo %}<img src="{{ p.logo | e }}" alt="" />{% endif %}</span>
 	<span class="nxp-tile-body">
 		<span class="nxp-tile-title">{{ p.title | e }}{% if p.upcoming %}<span class="nxp-soon">{{ _("Coming soon") }}</span>{% endif %}</span>
 		{% if p.tagline %}<span class="nxp-tile-tagline">{{ p.tagline | e }}</span>{% endif %}

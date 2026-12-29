@@ -9,10 +9,11 @@ no_cache = True  # "Open application" replaces "Learn more" for a product the si
 
 
 def get_context(context):
+	public_site.send_to_public_site()
 	public_site.base_context(
 		context,
 		title=_("Products | {0}").format(public_site.branding.PLATFORM_NAME),
-		description=_("The applications available on {0}, all behind one sign-in.").format(
+		description=_("The applications available on {0}.").format(
 			public_site.branding.PLATFORM_NAME
 		),
 		active="products",

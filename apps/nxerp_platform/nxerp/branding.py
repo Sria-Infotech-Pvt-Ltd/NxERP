@@ -14,7 +14,7 @@ from urllib.parse import quote, urlencode
 import frappe
 
 PLATFORM_NAME = "NXDESK"
-TAGLINE = "One sign-in for your business applications"
+TAGLINE = "All your business applications in one place"
 
 # Logo files for the platform, as site-relative paths. Empty = use the typographic wordmark.
 LOGO_LIGHT_THEME = ""  # artwork that reads on a light surface

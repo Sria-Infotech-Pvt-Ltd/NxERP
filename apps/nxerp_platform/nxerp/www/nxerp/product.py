@@ -9,6 +9,7 @@ no_cache = True
 
 
 def get_context(context):
+	public_site.send_to_public_site()
 	item = public_site.product(frappe.form_dict.get("key"))
 	if not item:
 		raise frappe.PageDoesNotExistError

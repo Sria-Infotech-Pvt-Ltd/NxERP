@@ -26,7 +26,7 @@ ROUTER_ROUTE = "/nxerp/go"
 HOME_PAGE_PATH = HOME_ROUTE.strip("/")
 
 # the small icon beside a product in the header menu (anything else gets the generic grid)
-PRODUCT_ICONS = {"erpnext": "chart", "helpdesk": "headset", "aira-hrms": "users"}
+PRODUCT_ICONS = {"erpnext": "chart", "helpdesk": "headset", "aira-hrms": "users", "project-budgeting": "layers"}
 
 
 def website_user_home_page(user: str):
@@ -160,6 +160,28 @@ def present_upcoming(item) -> dict:
 	}
 
 
+def present_linked(item) -> dict:
+	"""A linked product: a separate application on its own site with its own sign-in. Its page links to that site; NXDESK never
+	signs anyone in to it, so there is no NXDESK sign-up, request or "Open application" for it."""
+	return {
+		"key": item.key,
+		"title": item.title,
+		"tagline": item.tagline,
+		"summary": item.summary,
+		"features": list(item.features),
+		"category": item.category,
+		"logo": item.logo,
+		"mark": item.mark,
+		"linked": True,
+		"external_url": item.url,
+		"held": False,
+		"open_href": None,
+		"page_href": f"{PRODUCTS_ROUTE}/{item.key}",
+		"href": f"{PRODUCTS_ROUTE}/{item.key}",
+		"cta": _("Learn more"),
+	}
+
+
 def installed_keys() -> tuple:
 	return tuple(e.key for e in registry.installed_entries())
 
@@ -170,9 +192,10 @@ def listed_keys() -> tuple:
 
 
 def products() -> list:
-	"""The products the public site shows, in launcher order, then the announced ones (clearly marked)."""
+	"""The products the public site shows, in launcher order, then the linked ones, then the announced ones (clearly marked)."""
 	user = frappe.session.user
 	shown = [present(entry, user) for entry in registry.catalogue_entries()]
+	shown += [present_linked(item) for item in public_catalog.linked(listed_keys())]
 	shown += [present_upcoming(u) for u in public_catalog.upcoming(listed_keys())]
 	return shown
 
@@ -212,13 +235,16 @@ def products_by_category() -> list:
 
 
 def product(key) -> dict | None:
-	"""An installed product, or an announced one (marked `upcoming`). Anything else is None (a 404)."""
+	"""An installed product, a linked one (marked `linked`) or an announced one (marked `upcoming`). Anything else is None (a 404)."""
 	if not isinstance(key, str):
 		return None
 	# the products the site LISTS: installed here, or on an identity site the apps of the enabled peers (so a listed product never 404s)
 	entry = next((e for e in registry.catalogue_entries() if e.key == key), None)
 	if entry:
 		return present(entry)
+	item = public_catalog.linked_entry(key, installed_keys())
+	if item:
+		return present_linked(item)
 	item = public_catalog.upcoming_entry(key, installed_keys())
 	return present_upcoming(item) if item else None
 
@@ -228,6 +254,28 @@ def redirect(location: str):
 	raise frappe.Redirect
 
 
+def public_site_url() -> str:
+	"""The NXDESK site that owns the public pages, from site config `nxerp_public_site_url`, normalised; "" unless this is an
+	app site with a valid value. The "Sign in with NXDESK" key is not used: its address can differ from the one people open."""
+	if registry.site_role() != "app":
+		return ""
+	return registry.normalise_origin(frappe.conf.get("nxerp_public_site_url"))
+
+
+def send_to_public_site():
+	"""On an app site with `nxerp_public_site_url` set, send the visitor to the same public page on the NXDESK site.
+
+	A temporary redirect, so browsers do not remember it. Without the setting nothing changes."""
+	origin = public_site_url()
+	if not origin:
+		return
+	request = getattr(frappe.local, "request", None)
+	path = (request.path if request else "") or "/"
+	query = request.query_string.decode("utf-8", "replace") if request else ""
+	frappe.local.flags.redirect_location = origin + path + (f"?{query}" if query else "")
+	raise frappe.Redirect(302)
+
+
 def platform_hero() -> dict:
 	"""The hero for pages that belong to no product (set password, messages, errors): the platform's own tagline and three promises."""
 	return frappe._dict(
@@ -235,6 +283,6 @@ def platform_hero() -> dict:
 		title=branding.PLATFORM_NAME,
 		tagline=branding.TAGLINE,
 		summary="",
-		features=[_("One sign-in"), _("Access by role"), _("Checked on the server")],
+		features=[_("Apps in one place"), _("Access by role"), _("Checked on the server")],
 		logo=branding.FAVICON,
 	)

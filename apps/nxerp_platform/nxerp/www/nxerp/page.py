@@ -10,6 +10,7 @@ no_cache = True
 
 
 def get_context(context):
+	public_site.send_to_public_site()
 	slug = frappe.form_dict.get("slug")
 	page = public_catalog.PAGES.get(slug) if isinstance(slug, str) else None
 	if not page:

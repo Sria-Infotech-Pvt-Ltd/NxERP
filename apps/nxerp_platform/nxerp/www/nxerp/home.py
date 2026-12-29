@@ -12,10 +12,11 @@ no_cache = True  # the header and the product buttons differ for a signed-in vis
 
 
 def get_context(context):
+	public_site.send_to_public_site()
 	public_site.base_context(
 		context,
-		title=_("{0}: one sign-in for your business applications").format(public_site.branding.PLATFORM_NAME),
-		description=_("One sign-in and one place for the business applications your team uses."),
+		title=_("{0}: your business applications in one place").format(public_site.branding.PLATFORM_NAME),
+		description=_("One place for the business applications your team uses."),
 		active="home",
 		canonical=frappe.utils.get_url("/"),
 	)

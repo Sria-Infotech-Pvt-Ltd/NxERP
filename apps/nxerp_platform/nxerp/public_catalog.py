@@ -1,9 +1,12 @@
-"""Static content of the public site beyond the installed products: the navigation, the information pages and the
-products that are announced but NOT installed.
+"""Static content of the public site beyond the installed products: the navigation, the information pages, the
+products that are announced but NOT installed, and the linked products that run on their own sites.
 
-Presentation only. Nothing here grants access or creates anything, and nothing here is a registry entry: a product
-that is not installed is shown only as "Coming soon", with no sign-up, no sign-in and no link into an application.
-When a product is installed and registered (`nxerp.registry`), its registry entry replaces its announcement here.
+Presentation only. Nothing here grants access or creates anything, and nothing here is a registry entry:
+- an announced product (`UPCOMING`) is shown only as "Coming soon", with no sign-up, no sign-in and no link into an
+  application;
+- a linked product (`LINKED`) is a separate application on its own site with its own sign-in. Its public page links to
+  that site and says so; NXDESK does not sign anyone in to it, provision users or enforce access for it.
+When a product is installed and registered (`nxerp.registry`), its registry entry replaces its entry here.
 
 Copy rules (docs/design/ui-contract.md): short, calm, sentence case, no customer counts, awards, certifications or
 uptime figures, and no claim the platform cannot prove today.
@@ -24,14 +27,30 @@ class Upcoming:
 	category: str = "Business apps"
 
 
-UPCOMING: tuple = (
-	Upcoming(
+@dataclass(frozen=True)
+class Linked:
+	key: str
+	title: str
+	tagline: str
+	summary: str
+	features: tuple
+	logo: str
+	mark: str
+	url: str  # the application's own site (https), where its own sign-in lives
+	category: str = "Business apps"
+
+
+# Announced products: none today (AIRA HRMS moved to LINKED). The mechanism stays for the next announcement.
+UPCOMING: tuple = ()
+
+LINKED: tuple = (
+	Linked(
 		key="aira-hrms",
 		title="AIRA HRMS",
 		tagline="AI-powered HR and workforce intelligence",
 		summary=(
-			"AIRA, Adaptive Intelligence for Resource Automation, is the planned HR and workforce product for NXDESK. "
-			"It is not installed on this site yet."
+			"AIRA, Adaptive Intelligence for Resource Automation, is the HR and workforce product of NXDESK. "
+			"It runs on its own site with its own sign-in."
 		),
 		features=(
 			"People records and structure",
@@ -41,6 +60,26 @@ UPCOMING: tuple = (
 		),
 		logo="/assets/nxerp/images/aira-hrms-logo.png",
 		mark="/assets/nxerp/images/aira-hrms-mark.png",
+		url="https://aira.nxsys.in/",
+	),
+	Linked(
+		key="project-budgeting",
+		title="Project Budgeting",
+		# copy taken from the application's own screens (its pipeline, projects, vendors, freelancers and reports pages)
+		tagline="Quotes, project budgets and costs in one place",
+		summary=(
+			"Turn quotes into projects, track milestone budgets against actual cost, and manage vendors, freelancers, "
+			"expenses and invoices. It runs on its own site with its own sign-in."
+		),
+		features=(
+			"Quotes and sales pipeline",
+			"Milestone budgets and actual cost",
+			"Vendors, freelancers and approvals",
+			"Invoices, margin and reports",
+		),
+		logo="/assets/nxerp/images/project-budgeting-logo.png",
+		mark="/assets/nxerp/images/project-budgeting-mark.png",
+		url="https://project.nxsys.in/",
 	),
 )
 
@@ -119,12 +158,12 @@ PAGES = {
 	"platform": {
 		"eyebrow": "Platform",
 		"title": "One platform for the applications your team uses",
-		"lead": "NXDESK is the shared layer around your business applications: one sign-in, one place to open them, and one way to decide who may use what.",
+		"lead": "NXDESK is the shared layer around your business applications: one place to find and open them, and one way to decide who may use what.",
 		"blocks": (
 			{
 				"icon": "key",
-				"title": "One sign-in",
-				"body": "A person has one account and one password. Every application you are given opens with it.",
+				"title": "Sign in per application",
+				"body": "Each application has its own sign-in for now. You sign in to the applications you have been given.",
 			},
 			{
 				"icon": "shield",
@@ -274,10 +313,18 @@ PAGES = {
 			{
 				"icon": "users",
 				"title": "People and HR",
-				"body": "Planned as AIRA HRMS. Not installed yet.",
+				"body": "AIRA HRMS, on its own site with its own sign-in.",
 				"href": "/products/aira-hrms",
 				"cta": "AIRA HRMS",
-				"pill": "Coming soon",
+				"pill": "Linked",
+			},
+			{
+				"icon": "layers",
+				"title": "Project budgets",
+				"body": "Quotes, budgets and costs in Project Budgeting, on its own site.",
+				"href": "/products/project-budgeting",
+				"cta": "Project Budgeting",
+				"pill": "Linked",
 			},
 		),
 		"sections": (
@@ -287,8 +334,8 @@ PAGES = {
 				"items": (
 					{"q": "We run accounts and stock today. Where do we begin?", "a": "NXERP covers accounting, selling, buying, stock and manufacturing. Request access, then set up your company."},
 					{"q": "We need to handle customer requests.", "a": "Sria Helpdesk gives your team tickets, a knowledge base and service levels, and your customers a portal."},
-					{"q": "What about HR?", "a": "AIRA HRMS is announced and not installed yet. It is listed so you can see what is planned."},
-					{"q": "Can I start with one and add another later?", "a": "Yes. Each application is requested on its own and opens from the same sign-in."},
+					{"q": "What about HR?", "a": "AIRA HRMS runs on its own site and has its own sign-in for now. Its page here links to it."},
+					{"q": "Can I start with one and add another later?", "a": "Yes. Each application is requested on its own and has its own sign-in for now."},
 				),
 			},
 		),
@@ -297,7 +344,7 @@ PAGES = {
 	"roadmap": {
 		"eyebrow": "Roadmap",
 		"title": "What is available and what comes next",
-		"lead": "A plain list. Available means installed on this site and ready to be requested. Coming soon means announced, not installed.",
+		"lead": "A plain list. Available means installed on this site and ready to be requested. Linked means a separate application on its own site, with its own sign-in. Coming soon means announced, not installed.",
 		"blocks": (
 			{
 				"icon": "chart",
@@ -318,10 +365,18 @@ PAGES = {
 			{
 				"icon": "users",
 				"title": "AIRA HRMS",
-				"body": "HR and workforce product. Not installed on this site yet.",
+				"body": "HR and workforce product, on its own site with its own sign-in.",
 				"href": "/products/aira-hrms",
 				"cta": "Learn more",
-				"pill": "Coming soon",
+				"pill": "Linked",
+			},
+			{
+				"icon": "layers",
+				"title": "Project Budgeting",
+				"body": "Project budgets, on its own site with its own sign-in.",
+				"href": "/products/project-budgeting",
+				"cta": "Learn more",
+				"pill": "Linked",
 			},
 		),
 		"sections": (
@@ -332,7 +387,8 @@ PAGES = {
 				"rows": (
 					("NXERP", "Available", "Accounting, selling, buying, stock, manufacturing, projects and assets. India compliance (GST) is added on the NXERP site."),
 					("Sria Helpdesk", "Available", "Tickets with teams and assignment, knowledge base, service levels and a customer portal."),
-					("AIRA HRMS", "Coming soon", "People records, attendance and leave, workforce reporting. Not installed on this site."),
+					("AIRA HRMS", "Linked", "People records, attendance and leave, workforce reporting. Runs on its own site with its own sign-in."),
+					("Project Budgeting", "Linked", "Quotes and pipeline, milestone budgets against actual cost, vendors and freelancers, invoices and margin reports. Runs on its own site with its own sign-in."),
 				),
 			},
 			{
@@ -446,7 +502,7 @@ NAV_STATIC = (
 	{
 		"label": "Platform",
 		"children": (
-			{"title": "Overview", "desc": "One sign-in, access by role", "href": "/platform", "icon": "layers"},
+			{"title": "Overview", "desc": "Your apps in one place, access by role", "href": "/platform", "icon": "layers"},
 			{"title": "Access and security", "desc": "Decided on the server", "href": "/security", "icon": "shield"},
 			{"title": "Roadmap", "desc": "Available and coming soon", "href": "/roadmap", "icon": "list"},
 		),
@@ -470,3 +526,12 @@ def upcoming(installed_keys=()):
 
 def upcoming_entry(key, installed_keys=()):
 	return next((u for u in upcoming(installed_keys) if u.key == key), None)
+
+
+def linked(installed_keys=()):
+	"""Linked products (separate applications on their own sites), unless the product is installed and registered here."""
+	return [item for item in LINKED if item.key not in installed_keys]
+
+
+def linked_entry(key, installed_keys=()):
+	return next((item for item in linked(installed_keys) if item.key == key), None)

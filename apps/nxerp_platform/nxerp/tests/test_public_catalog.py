@@ -1,4 +1,4 @@
-"""The information pages and the announced (not installed) product: public, honest, and never a way in."""
+"""The information pages and the linked and announced products: public, honest, and never a way into NXDESK."""
 
 import re
 
@@ -32,40 +32,44 @@ class TestPublicCatalog(IntegrationTestCase):
 			self.assertIn("nxp-foot-cols", html, path)
 			self.assertIn('id="nxp-burger"', html, path)
 
-	def test_the_announced_product_is_marked_and_is_not_a_way_in(self):
-		html = self.get("/products/aira-hrms").text
-		self.assertIn("AIRA HRMS", html)
-		self.assertIn("Coming soon", html)
-		self.assertIn("not installed", html)
-		for forbidden in (
-			"/signup",
-			"/get-started",
-			"/login?app=",
-			"/welcome/",
-			"Get started in three steps",
-			"Open application",
-		):
-			self.assertNotIn(forbidden, html.split("<main")[1], forbidden)
+	def test_a_linked_product_links_to_its_own_site_and_is_not_a_way_into_nxdesk(self):
+		for item in public_catalog.LINKED:
+			html = self.get(f"/products/{item.key}").text
+			main = html.split("<main")[1]
+			self.assertIn(item.title, html)
+			self.assertNotIn("Coming soon", main, item.key)
+			self.assertIn(f'href="{item.url}"', main, item.key)
+			self.assertIn("own sign-in", main, item.key)
+			for forbidden in ("/signup", "/get-started", "/login?app=", "/welcome/", "Open application"):
+				self.assertNotIn(forbidden, main, f"{item.key}: {forbidden}")
 
-	def test_the_announced_product_has_no_account_flow(self):
-		for path in ("/signup?app=aira-hrms", "/get-started?product=aira-hrms"):
-			self.assertEqual(self.get(path).status_code, 404, path)
+	def test_a_linked_product_has_no_nxdesk_account_flow(self):
+		for item in public_catalog.LINKED:
+			for path in (f"/signup?app={item.key}", f"/get-started?product={item.key}"):
+				self.assertEqual(self.get(path).status_code, 404, path)
 
-	def test_the_announced_product_is_listed_apart_from_the_installed_ones(self):
+	def test_linked_products_are_listed_apart_from_the_installed_ones(self):
 		for path in ("/", "/products"):
 			html = self.get(path).text
 			self.assertEqual(
 				re.findall(r'data-product="([^"]+)"', html), [e.key for e in registry.public_entries()], path
 			)
-			self.assertEqual(re.findall(r'data-upcoming="([^"]+)"', html), ["aira-hrms"], path)
+			self.assertEqual(
+				re.findall(r'data-linked="([^"]+)"', html), [item.key for item in public_catalog.LINKED], path
+			)
+			self.assertEqual(re.findall(r'data-upcoming="([^"]+)"', html), [u.key for u in public_catalog.UPCOMING], path)
 
-	def test_an_installed_product_replaces_its_announcement(self):
-		self.assertEqual(public_catalog.upcoming(("aira-hrms",)), [])
-		self.assertIsNone(public_catalog.upcoming_entry("aira-hrms", ("aira-hrms",)))
-		self.assertIsNotNone(public_catalog.upcoming_entry("aira-hrms", ("erpnext", "helpdesk")))
+	def test_an_installed_product_replaces_its_linked_entry(self):
+		self.assertEqual(public_catalog.linked(("aira-hrms", "project-budgeting")), [])
+		self.assertIsNone(public_catalog.linked_entry("aira-hrms", ("aira-hrms",)))
+		self.assertIsNotNone(public_catalog.linked_entry("aira-hrms", ("erpnext", "helpdesk")))
 
-	def test_announced_copy_follows_the_card_limits(self):
-		for item in public_catalog.UPCOMING:
+	def test_linked_urls_are_plain_https_origins(self):
+		for item in public_catalog.LINKED:
+			self.assertRegex(item.url, r"^https://[a-z0-9.-]+/$", item.key)
+
+	def test_catalogue_copy_follows_the_card_limits(self):
+		for item in (*public_catalog.UPCOMING, *public_catalog.LINKED):
 			self.assertLessEqual(len(item.tagline), registry.TAGLINE_MAX)
 			self.assertLessEqual(len(item.summary), registry.SUMMARY_MAX + 40)
 			self.assertLessEqual(len(item.features), registry.FEATURES_MAX)
