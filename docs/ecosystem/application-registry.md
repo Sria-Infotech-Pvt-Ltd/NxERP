@@ -9,7 +9,8 @@ Last reviewed: 2026-11-18. Tags: **FACT** (checked in the repository, path given
 | --- | --- | --- | --- | --- |
 | ERP | NXERP | **Existing** | Frappe app `erpnext` (pinned `v16.52.1`), key `erpnext` | restricted (finance) |
 | Support | Sria Helpdesk | **Existing** | Frappe app `helpdesk` (company fork in `apps/helpdesk`), key `helpdesk` | standard |
-| HR and workforce | AIRA HRMS (see naming note) | **Announced** ("Coming soon") | none yet | restricted (personal and payroll data) |
+| HR and workforce | AIRA HRMS (see naming note) | **Linked** (own site `https://aira.nxsys.in/`, own sign-in; since 2026-12-17) | not a registry app; `LINKED` in `public_catalog.py` | restricted (personal and payroll data) |
+| Project budgets | Project Budgeting | **Linked** (own site `https://project.nxsys.in/`, own sign-in; since 2026-12-17) | not a registry app; `LINKED` in `public_catalog.py` | OWNER TO DEFINE |
 | Project Management | OWNER TO DEFINE | **Planned** | none yet | standard |
 | Budget Management | OWNER TO DEFINE | **Planned** | none yet | restricted (finance) |
 | CRM | OWNER TO DEFINE | **Proposed** | none yet | OWNER TO DEFINE |
@@ -46,12 +47,12 @@ The platform app `nxerp` is not in this table because it is the NXDESK platform 
 | Candidate shared entities (ADR-009, Proposed) | owner of `ticket_summary`; consumer of `customer`, `contact`, `user_ref`, `employee_ref`, `project_ref` |
 | Priority and notes | Not applicable (already live) |
 
-## HR and workforce, "AIRA HRMS" (announced)
+## HR and workforce, "AIRA HRMS" (linked)
 
 | Field | Entry |
 | --- | --- |
 | Purpose | The planned HR and workforce product. The public copy describes people records, attendance and leave, workforce reporting and AI-assisted insights (FACT: `public_catalog.py`) |
-| Status | **Announced** only: shown as "Coming soon", with no sign-up, sign-in or application link. It is not installed |
+| Status | **Linked** (owner decision 2026-12-17): its public page links to `https://aira.nxsys.in/`, a separate application with its own sign-in. Not installed in NXDESK: no single sign-on, provisioning or access enforcement |
 | Technical identity | None. No app, no folder, no registry entry |
 | Scope and capabilities | OWNER TO DEFINE beyond the four public bullets above |
 | Dependencies | OWNER TO DEFINE. Helpdesk Tasks already calls an external HRMS over HTTP (`integrations/external/hrms.py`), so the source of employee data today is a separate system |
