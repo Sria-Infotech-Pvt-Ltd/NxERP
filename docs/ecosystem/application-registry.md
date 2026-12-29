@@ -58,7 +58,7 @@ The platform app `nxerp` is not in this table because it is the NXDESK platform 
 | Dependencies | OWNER TO DEFINE. Helpdesk Tasks already calls an external HRMS over HTTP (`integrations/external/hrms.py`), so the source of employee data today is a separate system |
 | Integrations | Candidate owner of the shared entity `employee_ref` (ADR-009, Proposed). Must never share salary, ID number, bank or health data |
 | Relationship to NXDESK | A future product under the umbrella, registered only once installed (ADR-008) |
-| Naming note | `CLAUDE.md` and ADR-008 say "Royal HRMS"; `public_catalog.py` says "AIRA HRMS". The repository does not say they are the same product. **UNRESOLVED**, owner to decide (ADR-009 assumption A13) |
+| Naming note | The HRMS is named **AIRA HRMS** everywhere (decided by owner 2026-12-29; ADR-009 A13) |
 | Priority and notes | OWNER TO DEFINE |
 
 ## Project Management (planned)
@@ -104,7 +104,7 @@ The platform app `nxerp` is not in this table because it is the NXDESK platform 
 
 ## Open questions for the owner
 
-1. Is "Royal HRMS" the same product as "AIRA HRMS"? (A13)
+1. HRMS naming: decided 2026-12-29, the HRMS is AIRA HRMS (A13).
 2. Does the external PBT system become the Project Management app, or stay external?
 3. Which of Project Management, Budget Management and CRM is built first, and what is the approved scope of each?
 4. Should the CRM move from Proposed to Planned, and who owns customer data if it does?

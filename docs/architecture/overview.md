@@ -170,7 +170,7 @@ CI (`.github/workflows/ci.yml`) is authored but, per `docs/PROGRESS.md`, has not
 | Platform / brand | **NXDESK** (technical name `nxerp`) | Umbrella (ADR-008). Owns the shared shell only (login, router, launcher, no-access, branding, access resolver, public site) |
 | ERP application | **ERPNext**, shown as **NXERP** | Keeps its technical identity; never renamed in code |
 | Support application | **Helpdesk**, shown as **Sria Helpdesk** | Separate app; never the ERP |
-| Future HRMS | **Royal HRMS** | Not installed: never shown until installed and registered |
+| HRMS (linked product) | **AIRA HRMS** | External product at https://aira.nxsys.in/ |
 | Technology | **Frappe Framework** | Not shown to business users as an application |
 
 ## Rules this overview implies

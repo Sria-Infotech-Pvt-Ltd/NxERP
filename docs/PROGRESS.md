@@ -333,7 +333,7 @@ planning registry for existing, planned and proposed applications in `docs/ecosy
 the Dockerfile image label, the issue-template text, and historical documents (ADR text, audit, research, evidence), which ADR-008 says to read as "NXDESK platform". `README.md` still describes the old two-folder
 workspace (`frapper sria/`), which ADR-007 superseded: a topology fix, separate from naming.
 
-**Open for the owner:** "Royal HRMS" vs "AIRA HRMS" (A13), scope and priority of Project Management, Budget Management and CRM, push access for the branch chain.
+**Open for the owner:** scope and priority of Project Management, Budget Management and CRM, push access for the branch chain.
 
 ## Public site design pass (2026-11-13)
 

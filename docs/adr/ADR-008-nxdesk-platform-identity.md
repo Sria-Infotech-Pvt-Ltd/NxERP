@@ -10,7 +10,7 @@
 - **FACT** (`CLAUDE.md`, `README.md`, `docs/architecture/overview.md` before this ADR): "NXERP" names the umbrella platform and brand,
   ERPNext is "the ERP app inside it", and ERPNext must never be called NXERP.
 - **DECISION (owner, D1):** the umbrella platform is **NXDESK**. The ERPNext-based ERP product is shown to people as **NXERP**.
-  The company support app is shown as **Sria Helpdesk**. A future HRMS is shown as **Royal HRMS**.
+  The company support app is shown as **Sria Helpdesk**. The HRMS is shown as **AIRA HRMS**.
 - **FACT** (`apps/nxerp_platform/nxerp/www/`, `registry.py`, `hooks.py`): the Python app is `nxerp`, the folder is `apps/nxerp_platform`,
   routes live under `/nxerp/*`, grant roles are named `NXERP Access: <App>`, and the existing login, launcher and no-access
   pages carry NXERP logo images.
@@ -24,7 +24,7 @@
    | The umbrella platform | **NXDESK** |
    | The ERP product (ERPNext inside) | **NXERP** |
    | The support product (Helpdesk inside) | **Sria Helpdesk** |
-   | A future HRMS | **Royal HRMS**: not installed, so **never shown** anywhere until it is installed and registered |
+   | The HRMS (linked product) | **AIRA HRMS** (https://aira.nxsys.in/) |
 
 2. **Technical identifiers do not change.** The Python app `nxerp`, the folder `apps/nxerp_platform`, the routes `/nxerp/*`, the
    roles `NXERP Access: ...`, the registry keys (`erpnext`, `helpdesk`), the Frappe apps `erpnext` and `helpdesk`, and every ERPNext

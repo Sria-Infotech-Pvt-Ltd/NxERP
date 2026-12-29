@@ -32,7 +32,6 @@ FORBIDDEN = (
 	"System Manager",
 	"Agent Manager",
 	"HD Customer",
-	"Royal HRMS",  # not installed
 	"Project Management",
 	"Budget Management",
 )

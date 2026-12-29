@@ -17,7 +17,7 @@
 - **FACT** (blueprint section 1.5): the only app-to-app data sync today is an in-process Customer mirror between Helpdesk and ERPNext (`doc_events` in both
   directions); Helpdesk reads employees and projects from two external systems by polling HTTP; `HD Task` keeps copies of those fields. There is no outbox,
   event bus, broker, read replica or reconciliation anywhere in `apps/` or `deploy/`.
-- **FACT**: only ERPNext and Helpdesk (plus payments, telephony and the platform app `nxerp`) are installed. Royal HRMS, Project Management and Budget Management
+- **FACT**: only ERPNext and Helpdesk (plus payments, telephony and the platform app `nxerp`) are installed. Project Management and Budget Management
   are not installed and are shown nowhere (`CLAUDE.md`, ADR-008).
 - **NOT YET MEASURED** (Phase 1 does this, on a restored scratch copy): the table-by-app inventory, cross-app Link fields, the grants of the live database account,
   and the row counts and field use of the candidate shared entities. See `docs/architecture-isolation/measurements.md`.
@@ -81,7 +81,7 @@ Not decided by this ADR and not verified. Each one has an owner decision or a ch
 4. **Identity owner.** `user_ref` is owned by `identity`, a planned site (Phase 6). Until then each app keeps its own `User` table; whether one of them publishes `user_ref` in the meantime is not decided.
 5. **Unconfirmed source fields.** Fields marked `verify` in the contracts (`org_unit.disabled`, `ticket_summary.customer_id` and `assignee_user_id`, and all of `employee_ref` and `project_ref`) were not confirmed against a live DocType.
 6. **Command roles.** `needs_role` values in the contracts are placeholders until each owner names the real role.
-7. **Names.** Whether "Royal HRMS" (`CLAUDE.md`) and "AIRA HRMS" (`public_catalog.py`) are the same product (A13).
+7. **Names.** Decided 2026-12-29: the HRMS is **AIRA HRMS** (A13).
 8. **Derived overdue flag.** Whether Helpdesk may see a `has_overdue_invoice` boolean (blueprint A12): off by default, not in any contract.
 9. **Retention and compliance.** Outbox rows kept 14 days and read audit 400 days are ASSUMPTIONS; a compliance owner decides, including right-to-erasure handling.
 10. **Virtual DocType as a Link target** for Desk screens: link validation has a virtual branch, search dispatch was not verified.
@@ -105,7 +105,7 @@ The repository cannot decide these; the owner did. On 2026-11-18 the owner repli
 | A10 | The shared read database uses MariaDB 11.8 on its own server instance (not PostgreSQL) | accepted | default accepted 2026-11-18; see unresolved item 2 (production runs MariaDB 10.11) |
 | A11 | Sync lag up to 60 seconds at the 95th percentile is acceptable; reads that must be current go to the owner | accepted | default accepted 2026-11-18 |
 | A12 | The shared layer is read-only reference data, not a reporting warehouse; financial amounts are not copied. Open sub-question: may Helpdesk see a derived `has_overdue_invoice` flag (default off) | accepted | default accepted 2026-11-18 |
-| A13 | "Royal HRMS" (`CLAUDE.md`, ADR-008) and "AIRA HRMS" (`nxerp/public_catalog.py`) are the same planned product; the repository does not say so | accepted | default accepted 2026-11-18; still open, see unresolved item 7 |
+| A13 | The HRMS product is named **AIRA HRMS** everywhere | accepted | decided by owner 2026-12-29 |
 
 ## Migration and rollback decisions (Phase 8)
 

@@ -4,7 +4,7 @@ Rules for every contributor and every AI assistant working in this repository.
 
 ## Product identity (non-negotiable)
 
-- **NXDESK** = the umbrella platform (ADR-008). Display names: **NXERP** = the ERPNext-based ERP product, **Sria Helpdesk** = the support product, **Royal HRMS** = a future HRMS that is not installed and is never shown until it is installed and registered.
+- **NXDESK** = the umbrella platform (ADR-008). Display names: **NXERP** = the ERPNext-based ERP product, **Sria Helpdesk** = the support product, **AIRA HRMS** = the linked HRMS product (https://aira.nxsys.in/).
 - **Technical identifiers never change**: the Python app `nxerp`, the folder `apps/nxerp_platform`, the `/nxerp/*` routes, the roles `NXERP Access: ...`, and ERPNext's and Helpdesk's own packages and DocTypes. The person sees the display name, the code sees the identifier.
 - **ERPNext** keeps its technical identity: never treat Helpdesk as the ERP. **Helpdesk** is a separate support/ticket app inside the platform, never the ERP.
 - **Frappe Framework** = underlying technology, not shown to business users as an application.

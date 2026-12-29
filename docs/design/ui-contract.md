@@ -104,7 +104,7 @@ skip link, Tab reachability, focus indicators, 44px targets, 320px overflow and 
 
 There is no NXDESK logo file. **Do not draw, trace or imitate a logo.** `nxerp/branding.py` is the one place for the platform name, tagline, light and dark logo paths and the support link;
 while the logo paths are empty the pages render the typographic wordmark. Product logos come from the registry. Display names (ADR-008): NXDESK (platform), NXERP (ERP product),
-Sria Helpdesk (support product); Royal HRMS is not installed and is never shown.
+Sria Helpdesk (support product), AIRA HRMS (linked HRMS product).
 
 ## 12. Leave alone
 
