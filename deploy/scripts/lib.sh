@@ -5,7 +5,7 @@
 # a real staging/production host (run it there, or over ssh) and, for tests, the dev stack:
 #
 #   NXERP_SITE              site name (default nxerp.localhost)
-#   NXERP_COMPOSE_FILE      compose file (default deploy/docker/compose/staging-like/compose.yaml)
+#   NXERP_COMPOSE_FILE      compose file, or a space-separated list of them applied in order (default deploy/docker/compose/staging-like/compose.yaml)
 #   NXERP_COMPOSE_PROJECT   compose project name (-p), optional
 #   NXERP_ENV_FILES         space-separated --env-file list, optional
 #   NXERP_SERVICE           service that has bench (default backend; the dev stack uses "bench")
@@ -47,7 +47,7 @@ dc() {
 	local args=(docker compose) f
 	[ -z "$NXERP_COMPOSE_PROJECT" ] || args+=(-p "$NXERP_COMPOSE_PROJECT")
 	for f in $NXERP_ENV_FILES; do args+=(--env-file "$(hostpath "$f")"); done
-	args+=(-f "$NXERP_COMPOSE_FILE")
+	for f in $NXERP_COMPOSE_FILE; do args+=(-f "$f"); done
 	"${args[@]}" "$@"
 }
 

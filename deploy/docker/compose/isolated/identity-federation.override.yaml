@@ -1,0 +1,7 @@
+# Identity stack only (selected by NXERP_COMPOSE_OVERRIDE in deploy/env/isolated/id.env). Its queue-worker runs the scheduled
+# federation jobs (nxerp.federation.outbox.process every tick, nxerp.federation.reconcile.run daily), which call the app sites'
+# backends (<stack>-backend:8000) on the app-to-app network. Only this worker joins it; nothing else changes.
+services:
+  queue-worker:
+    networks:
+      api: {}

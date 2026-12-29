@@ -24,11 +24,16 @@ published port for the MariaDB containers; `deploy/scripts/stack.sh db ps` shows
 `stack.compose.yaml` is the only app stack file; the compose project name (`nxerp-id`, `nxerp-erp`, `nxerp-hd`, ...) and the env file choose the instance.
 A stack contains redis-cache, redis-queue, configurator, create-site (profile `init`), backend, websocket, queue-worker and scheduler. Its networks:
 `default` (the project's own), `db` (its tier, joined by configurator, create-site, backend, queue-worker and scheduler only) and `api` (`nxerp-api`, the
-app-to-app network, joined by the backend only). The database root password goes to `create-site` only. A failed `create-site` drops what it created.
+app-to-app network, joined by the backend only; the identity stack's queue-worker also joins it, see below). The database root password goes to `create-site` only. A failed `create-site` drops what it created.
 Every stack's backend has the alias `<stack>-backend` and its websocket `<stack>-websocket`, so shared networks never see two services with one name.
 
 Add an app: copy `deploy/env/isolated/app.env.example` to `<name>.env`, add one line `<name> <host-prefix> <standard|restricted>` to `deploy/env/isolated/stacks.list`,
 then `stack.sh <name> create-site`, `stack.sh <name> up`, `stack.sh edge up` (it regenerates the edge). Nothing else changes.
+
+Per-stack override: `NXERP_COMPOSE_OVERRIDE=<file under deploy/docker/compose/isolated/>` in a stack's env file layers that file on
+`stack.compose.yaml` for every `stack.sh` command (up, deploy, rollback). The identity stack uses `identity-federation.override.yaml`: its
+queue-worker runs the scheduled federation jobs (`nxerp.federation.outbox.process`, `nxerp.federation.reconcile.run`), which call the app
+backends, so that one worker joins `nxerp-api`. Other workers, every scheduler, Redis and the databases stay off it.
 
 Phase 4's shared project joins the app-to-app network by setting `SHARED_SYNC_NETWORK=nxerp-api` in `deploy/env/shared/shared.env`.
 

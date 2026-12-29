@@ -63,6 +63,21 @@ case "$name" in
 esac
 [ -f "$env_file" ] || fatal "no env file $env_file: cp $env_file.example $env_file, chmod 600, fill in the CHANGE_ME values"
 
+# NXERP_COMPOSE_OVERRIDE (optional, app stacks only): one extra compose file from $COMPOSE_DIR layered on stack.compose.yaml for
+# this stack, e.g. the identity stack's identity-federation.override.yaml. Restricted to $COMPOSE_DIR so an env file cannot pull in arbitrary files.
+if [ "$name" != db ] && [ "$name" != edge ]; then
+	compose_override="$(env_value "$env_file" NXERP_COMPOSE_OVERRIDE)"
+	if [ -n "$compose_override" ]; then
+		case "$compose_override" in
+			"$COMPOSE_DIR"/*) ;;
+			*) fatal "NXERP_COMPOSE_OVERRIDE in $env_file must be a file under $COMPOSE_DIR/" ;;
+		esac
+		case "$compose_override" in *..* | *" "*) fatal "NXERP_COMPOSE_OVERRIDE in $env_file must not contain '..' or spaces" ;; esac
+		[ -f "$compose_override" ] || fatal "NXERP_COMPOSE_OVERRIDE in $env_file names a missing file: $compose_override"
+		compose_files+=("$compose_override")
+	fi
+fi
+
 compose() {
 	local args=(docker compose -p "$project" --env-file "$(hostpath "$env_file")") f
 	for f in "${compose_files[@]}"; do args+=(-f "$f"); done
@@ -88,7 +103,7 @@ tier_root_password() {
 use_lib() {
 	NXERP_SITE="$(env_value "$env_file" NXERP_SITE)"
 	[ -n "$NXERP_SITE" ] || fatal "NXERP_SITE is empty in $env_file"
-	NXERP_COMPOSE_FILE="${compose_files[0]}"
+	NXERP_COMPOSE_FILE="${compose_files[*]}" # every file, space-separated (lib.sh passes each with -f)
 	NXERP_COMPOSE_PROJECT="$project"
 	NXERP_ENV_FILES="$env_file"
 	NXERP_SERVICE=backend
