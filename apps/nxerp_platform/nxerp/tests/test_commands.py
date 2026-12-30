@@ -378,4 +378,4 @@ class TestCommands(IntegrationTestCase):
 				self.assertLessEqual(set(item["writable_fields"]), shared)
 		self.assertEqual(registry.command_for("customer", "request_change")["callers"], ["helpdesk"])
 		self.assertIsNone(registry.command_for("customer", "nope"))
-		self.assertIsNone(registry.command_for("employee_ref", "update"))  # planned entity: no commands
+		self.assertIsNone(registry.command_for("employee_ref", "update"))  # no commands: AIRA owns the data

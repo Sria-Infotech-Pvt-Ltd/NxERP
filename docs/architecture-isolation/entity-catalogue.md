@@ -11,7 +11,7 @@ Rules: one owner per entity; the shared layer never owns anything; nothing is sh
 | `contact` | NXERP (Frappe `Contact` for customer contacts) | candidate | `contact_id`, `customer_id`, `full_name`, `email`, `phone`, `is_primary` | S2 (Helpdesk only, by field grant) | Sria Helpdesk |
 | `user_ref` | Identity site (Frappe `User`) | candidate | `user_id`, `display_name`, `enabled`, `user_type`, `app_keys_granted` | S2 for the name, S1 for the rest | all installed apps |
 | `org_unit` | NXERP (ERPNext `Company`) | candidate | `org_unit_id`, `name`, `parent_id`, `disabled` | S1 | all installed apps (the tenant key) |
-| `employee_ref` | planned HRMS app (not installed) | **planned, not built** | `employee_id`, `display_name`, `department`, `designation`, `manager_employee_id`, `active` | S2; no salary, ID number, bank or health data, ever | Sria Helpdesk tasks |
+| `employee_ref` | AIRA HRMS (linked product, key `aira_hrms`, read over its API by the shared service) | **active, built; not live on the server yet** (`external-sources.md`) | `employee_id`, `display_name`, `department`, `designation`, `manager_employee_id`, `active` | S2; no salary, ID number, bank or health data, ever | Sria Helpdesk tasks |
 | `project_ref` | planned Project Management app (not installed) | **planned, not built** | `project_id`, `name`, `status`, `owner_user_id`, `modified_at` | S1 | Sria Helpdesk |
 | `ticket_summary` | Sria Helpdesk (`HD Ticket`) | candidate | `ticket_id`, `customer_id`, `status`, `priority`, `opened_at`, `resolved_at`, `assignee_user_id` (no subject, no message text) | S1 | NXERP (open tickets on a customer) |
 

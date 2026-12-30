@@ -78,11 +78,18 @@ class TestContractFiles(unittest.TestCase):
 	@needs_lint
 	def test_planned_owners_are_marked_planned(self):
 		contracts = registry.load_contracts()
-		for entity in ("employee_ref", "project_ref"):
-			self.assertEqual(contracts[entity]["status"], "planned", entity)
+		self.assertEqual(contracts["project_ref"]["status"], "planned")
 		for entity, contract in contracts.items():
-			if contract["owner_app"] not in REGISTERED:
+			if contract["owner_app"] not in REGISTERED and contract["owner_app"] not in lint.EXTERNAL_APPS:
 				self.assertEqual(contract["status"], "planned", entity)
+
+	@needs_lint
+	def test_the_external_owner_is_aira_and_its_contract_is_active(self):
+		contract = registry.load_contracts()["employee_ref"]
+		self.assertEqual(contract["owner_app"], "aira_hrms")
+		self.assertEqual(contract["status"], "active")
+		self.assertIn("aira_hrms", lint.EXTERNAL_APPS)
+		self.assertEqual(REGISTERED & lint.EXTERNAL_APPS, set(), "an external product is not an installed app")
 
 	@needs_lint
 	def test_no_contract_shares_class_s3_or_a_denied_name(self):

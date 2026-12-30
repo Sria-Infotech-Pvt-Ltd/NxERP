@@ -141,6 +141,35 @@ def _fetch_json(path: str) -> dict:
     return body
 
 
+def _fetch_list(path: str, params: dict) -> dict:
+    """One page of a list: {"data": [rows], "next_after": id or None}. Raises ReadFailed. Used by integrations/shared/employees.py."""
+    base = get_setting(URL_NAME).rstrip("/")
+    token = get_setting(TOKEN_NAME)
+    if not base or not token:
+        raise ReadFailed("not_configured")
+    try:
+        response = requests.get(
+            f"{base}{path}",
+            params={k: v for k, v in params.items() if v not in (None, "")},
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException:
+        raise ReadFailed("unavailable") from None
+    if response.status_code in (401, 403):
+        raise ReadFailed("denied")
+    if response.status_code != 200:
+        raise ReadFailed("unavailable")
+    try:
+        body = response.json()
+    except ValueError:
+        raise ReadFailed("bad_answer") from None
+    if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+        raise ReadFailed("bad_answer")
+    return body
+
+
 def layer_is_behind() -> bool | None:
     """True when the shared layer is behind (projector lag over 5 minutes, or no projector success for 5 minutes); None when unknown.
 

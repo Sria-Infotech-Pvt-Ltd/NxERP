@@ -8,7 +8,7 @@ Rules (every violation is one line on stderr; the exit code is 1 if there is any
 
   C1  structure: the keys and types the schema requires (the full JSON Schema is also checked by the unit tests);
   C2  one contract per entity_type, and the file is named <entity_type>.json;
-  C3  one owner_app per entity: a key in nxerp/registry.py APPS, or a planned owner (below) while status is "planned";
+  C3  one owner_app per entity: a key in nxerp/registry.py APPS, an external linked product (EXTERNAL_APPS), or a planned owner (below) while status is "planned";
   C4  classes are S0, S1 or S2 only: S3 (finance, tax, payroll, credentials, health) never enters the shared layer;
   C5  deny-list: no field name (shared or source) contains password, secret, token, key, tax, salary, iban,
       bank, ssn or health. A reviewed exception needs a `deny_list_exception` note on the field AND a line in
@@ -35,6 +35,12 @@ REGISTRY = PLATFORM / "registry.py"
 # Owners that are not installed yet. Allowed ONLY while a contract's status is "planned". They are deliberately
 # not added to nxerp/registry.py: a registry entry would make the app look installed (CLAUDE.md).
 PLANNED_APPS = {"identity", "hrms", "project_management", "budget_management"}
+
+# Owners that are separate linked products, never installed here and not Frappe. Their shared entity is fed by an adapter inside the
+# shared service (nxerp/shared_service/aira_employees.py), not by the capture hooks, so no registry entry is wanted for them either.
+# A contract owned by one of these may be "active" or "planned". Adding a key here is a decision: record it in
+# docs/architecture-isolation/external-sources.md first.
+EXTERNAL_APPS = {"aira_hrms"}
 
 CLASSES = {"S0", "S1", "S2"}
 DENY_FRAGMENTS = ("password", "secret", "token", "key", "tax", "salary", "iban", "bank", "ssn", "health")
@@ -143,11 +149,13 @@ def check_contract(contract, label: str, registered: set) -> list:
 	owner = contract["owner_app"]
 	if owner in registered:
 		pass
+	elif owner in EXTERNAL_APPS:
+		pass
 	elif owner in PLANNED_APPS:
 		if contract["status"] != "planned":
 			err(f"C3 owner_app '{owner}' is not installed, so status must be 'planned'")
 	else:
-		err(f"C3 owner_app '{owner}' is not an app in nxerp/registry.py or a known planned owner")
+		err(f"C3 owner_app '{owner}' is not an app in nxerp/registry.py, a known planned owner or an external linked product")
 
 	# fields: C1, C4, C5
 	shared_names: list = []

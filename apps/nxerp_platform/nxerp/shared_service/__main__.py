@@ -7,6 +7,7 @@
 	tokens create|rotate|revoke|list   per-app Read API tokens (the token is shown once)
 	status                     counts only: rows per entity table, cursors, dead letters, metrics
 	projector [--once]         pull the owners' feeds and apply them (the only writer of the entity tables)
+	aira-employees [--once]    read AIRA HRMS's employee list and apply it to employee_ref (a linked product: no feed of its own)
 	reconcile --recent|--full  compare with the owners and repair drift (owner to shared, never the reverse)
 	reconcile-loop             the reconciler process: recent scan hourly, full compare nightly
 	rebuild --source X|--all   snapshot every entity, replay the events since, and report the drift left
@@ -159,6 +160,30 @@ def cmd_projector(args) -> int:
 	return 0
 
 
+def cmd_aira_employees(args) -> int:
+	"""Sync AIRA HRMS's employees into the shared database: once, or until stopped (SIGTERM or SIGINT)."""
+	from nxerp.shared_service import aira_employees
+
+	logging.basicConfig(
+		level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s"
+	)
+	settings = aira_employees.settings_from_env()
+	aira_employees.read_key(settings.key_file)  # fail at start, with a plain message, if the key file is not usable
+	syncer = aira_employees.AiraSyncer(lambda: db.connect(db.settings_from_env("projector")), settings)
+	if args.once:
+		result = syncer.run_once()
+		emit(command="aira-employees", **result)
+		return 0 if result["status"] == "ok" else 1
+
+	def stop(signum, frame):
+		syncer.stopping = True
+
+	signal.signal(signal.SIGTERM, stop)
+	signal.signal(signal.SIGINT, stop)
+	syncer.run_forever()
+	return 0
+
+
 def _ops_setup():
 	logging.basicConfig(
 		level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(name)s %(message)s"
@@ -269,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
 	)
 	projector_parser = sub.add_parser("projector")
 	projector_parser.add_argument("--once", action="store_true", help="one pass over every source, then exit")
+	aira_parser = sub.add_parser("aira-employees")
+	aira_parser.add_argument("--once", action="store_true", help="one read of AIRA, then exit (exit 1 unless it succeeded)")
 	return parser
 
 
@@ -280,6 +307,7 @@ HANDLERS = {
 	"tokens": cmd_tokens,
 	"status": cmd_status,
 	"projector": cmd_projector,
+	"aira-employees": cmd_aira_employees,
 	"reconcile": cmd_reconcile,
 	"reconcile-loop": cmd_reconcile_loop,
 	"rebuild": cmd_rebuild,

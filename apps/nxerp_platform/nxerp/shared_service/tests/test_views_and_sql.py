@@ -75,7 +75,7 @@ class TestViews(unittest.TestCase):
 
 	def test_a_planned_contract_and_an_empty_grant_are_refused(self):
 		with self.assertRaises(views.ViewError):
-			views.render_view(registry.get_contract("employee_ref"), "helpdesk", ["display_name"])
+			views.render_view(registry.get_contract("project_ref"), "helpdesk", ["name"])
 		with self.assertRaises(views.ViewError):
 			views.render_view(self.customer(), "helpdesk", [])
 
@@ -95,6 +95,7 @@ class TestViews(unittest.TestCase):
 				"v_erpnext_ticket_summary",
 				"v_helpdesk_contact",
 				"v_helpdesk_customer",
+				"v_helpdesk_employee_ref",
 				"v_helpdesk_org_unit",
 			],
 		)
@@ -130,7 +131,7 @@ class TestGrants(unittest.TestCase):
 			contract = registry.get_contract(entity)
 			self.assertEqual(contract["status"], "active", entity)
 			self.assertTrue(set(want["granted_fields"]) <= set(contract["consumers"][app]), (app, entity))
-		for planned in ("employee_ref", "project_ref", "user_ref"):
+		for planned in ("project_ref", "user_ref"):
 			self.assertFalse([k for k in desired if k[1] == planned])
 
 	def test_the_tenant_comes_from_the_contract(self):
