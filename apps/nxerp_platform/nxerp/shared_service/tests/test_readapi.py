@@ -274,7 +274,7 @@ class TestAuthorisation(ReadApiCase):
 	def test_unknown_and_planned_entities_are_404(self):
 		for path in (
 			"/v1/nothing",
-			"/v1/employee_ref",
+			"/v1/project_ref",
 			"/v1/user_ref/x",
 			"/v1/Customer",
 			"/v1/customer/A/extra",

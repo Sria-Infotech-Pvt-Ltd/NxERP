@@ -1,7 +1,7 @@
 {
 	"entity_type": "employee_ref",
 	"contract_version": 1,
-	"owner_app": "hrms",
+	"owner_app": "aira_hrms",
 	"source_doctype": "Employee",
 	"id_field": "name",
 	"tenant": {
@@ -71,6 +71,6 @@
 		]
 	},
 	"commands": [],
-	"status": "planned",
-	"note": "The HR application is not installed. Today Helpdesk reaches an external HR system over HTTP (integrations/external/hrms.py, unverified). Source names are unconfirmed until the owner app exists."
+	"status": "active",
+	"note": "Owner is AIRA HRMS, a separate linked product that is not Frappe and not in this repository. Nothing here is captured by hooks: the shared service reads AIRA's read-only employee API itself (shared_service/aira_employees.py, docs/architecture-isolation/external-sources.md). AIRA sends no manager, so manager_employee_id stays empty. Access decisions must still ask AIRA directly, never this copy. A future in-house HR application would own this entity under the key hrms."
 }
