@@ -10,7 +10,7 @@ KEEP_DAYS=14
 SITES=(
 	"/srv/apps/helpdesk/frappe-bench helpdesk.nxsys.in"
 	"/srv/apps/nxerp/frappe-bench nxerp.nxsys.in"
-	# add the identity site after it exists:  "/srv/apps/nxerp/frappe-bench nxdesk.nxsys.in"
+	"/srv/apps/nxerp/frappe-bench nxdesk.nxsys.in"
 )
 mkdir -p "$OUT"
 stamp=$(date +%Y%m%d-%H%M%S)
