@@ -1,6 +1,6 @@
 # External sources: AIRA HRMS and Project Budgeting feeding the shared layer
 
-Status: **work item opened 2026-12-30** (owner request). This is new scope: it was not in the ADR-009 plan, which assumed every owner is a Frappe app with an outbox. This page is the tracking record; change the table below when the state changes.
+Status: **work item opened 2026-12-30** (owner request). Code: branch `feat/shared-layer-external-sources`, PR #23 into `hybrid/phase-8-cutover`; not merged, not deployed (the team has not approved a server rollout). Developer guide: [shared-layer-developer-guide.md](shared-layer-developer-guide.md). This is new scope: it was not in the ADR-009 plan, which assumed every owner is a Frappe app with an outbox. This page is the tracking record; change the table below when the state changes.
 
 ## Decision
 

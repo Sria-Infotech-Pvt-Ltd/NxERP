@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NXDESK Database Complete Guidebook</title>
+<style>
+:root{--bg:#fff;--fg:#1c2330;--mut:#5b6678;--line:#dfe3ea;--side:#f5f7fa;--acc:#1f5fbf;--code:#0f1724;--codefg:#e6edf6;--v:#13795b;--i:#a15c00;--u:#b3261e;--vbg:#e3f5ee;--ibg:#fff1dc;--ubg:#fde8e6}
+@media(prefers-color-scheme:dark){:root{--bg:#10151d;--fg:#e4e9f0;--mut:#9aa6b8;--line:#263041;--side:#151b25;--acc:#6aa5ff;--code:#0a0e14;--v:#4cd3a6;--i:#f0b35a;--u:#ff8a80;--vbg:#12342b;--ibg:#3a2c12;--ubg:#40201d}}
+body.light{--bg:#fff;--fg:#1c2330;--mut:#5b6678;--line:#dfe3ea;--side:#f5f7fa;--acc:#1f5fbf;--v:#13795b;--i:#a15c00;--u:#b3261e;--vbg:#e3f5ee;--ibg:#fff1dc;--ubg:#fde8e6}
+body.dark{--bg:#10151d;--fg:#e4e9f0;--mut:#9aa6b8;--line:#263041;--side:#151b25;--acc:#6aa5ff;--v:#4cd3a6;--i:#f0b35a;--u:#ff8a80;--vbg:#12342b;--ibg:#3a2c12;--ubg:#40201d}
+*{box-sizing:border-box}body{margin:0;font:15px/1.6 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+#side{position:fixed;top:0;left:0;bottom:0;width:290px;background:var(--side);border-right:1px solid var(--line);overflow:auto;padding:14px}
+#side h1{font-size:15px;margin:0 0 8px}#side input{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
+#side a{display:block;padding:4px 6px;color:var(--fg);text-decoration:none;border-radius:4px;font-size:13px}#side a:hover,#side a.on{background:var(--line)}
+#side button{margin:8px 0;padding:4px 8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;cursor:pointer}
+main{margin-left:290px;max-width:1000px;padding:28px 36px 80px}
+section{border-top:1px solid var(--line);padding-top:10px;margin-top:26px}
+h2{font-size:22px;margin:.2em 0}h3{font-size:17px;margin:1.3em 0 .3em}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:13.5px}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{background:var(--side)}
+pre{background:var(--code);color:var(--codefg,#e6edf6);padding:12px;border-radius:8px;overflow:auto;position:relative;font:13px/1.5 ui-monospace,Consolas,monospace}
+code{font:13px ui-monospace,Consolas,monospace;background:var(--side);padding:1px 4px;border-radius:4px}pre code{background:none;padding:0}
+.copy{position:absolute;top:6px;right:6px;font-size:11px;padding:2px 7px;border-radius:5px;border:1px solid #445;background:#1b2536;color:#cfe;cursor:pointer}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:0 6px;border-radius:9px;margin-right:4px}
+.V{background:var(--vbg);color:var(--v)}.I{background:var(--ibg);color:var(--i)}.U{background:var(--ubg);color:var(--u)}
+.box{border-left:4px solid var(--acc);background:var(--side);padding:8px 12px;border-radius:0 8px 8px 0;margin:10px 0}
+.danger{border-left-color:var(--u)}.safe{border-left-color:var(--v)}
+details{border:1px solid var(--line);border-radius:8px;padding:6px 10px;margin:8px 0}summary{cursor:pointer;font-weight:600}
+.safeTag{color:var(--v);font-weight:700}.dangerTag{color:var(--u);font-weight:700}
+@media(max-width:860px){#side{position:static;width:auto}main{margin:0;padding:16px}}
+</style>
+</head>
+<body>
+<nav id="side"><h1>NXDESK Database Guidebook</h1><input id="q" placeholder="Search the guidebook..." aria-label="search"><button id="theme">Toggle light/dark</button><div id="toc"></div></nav>
+<main>
+<h1>NXDESK Database Complete Guidebook</h1>
+<p>Investigated 2026-12-03 from repo branch <code>hybrid/phase-8-cutover</code> (commit <code>c45eac2df</code>), the local Docker Desktop stack, and read-only <code>ssh</code> to the Hostinger host.
+No config, code, database or container was changed. Every claim carries a label:</p>
+<p><span class="tag V">VERIFIED</span> seen directly in a file, a command output or the running system &nbsp;
+<span class="tag I">INFERRED</span> strongly supported but not directly seen &nbsp;
+<span class="tag U">UNKNOWN</span> needs access or information we did not have.</p>
+<div class="box"><b>Secrets:</b> passwords, keys and tokens were never printed. Where a value exists, only its variable name and location are given. The sample domains <code>*.example.test</code> and <code>*.localhost</code> are the local fake sites.</div>
+
+<section id="c1"><h2>1. Introduction and Project Database Overview</h2>
+<p><b>The one-paragraph answer.</b> Every Frappe site owns exactly one MariaDB database. Locally, three MariaDB 11.8.9 containers hold the databases of four Frappe sites plus one hand-built "shared" database. On the live Hostinger server, one MariaDB 10.11.14 service (not in Docker) holds the databases of the live sites. Code deploys never carry records; only migrations change structure. Backups exist as a script and as a few manual files, but the daily schedule is <b>not</b> running on the server.</p>
+<table><tr><th>Question</th><th>Short answer</th><th>Label</th></tr>
+<tr><td>Engine</td><td>MariaDB everywhere (local 11.8.9, production 10.11.14). Postgres in Docker belongs to an unrelated project (<code>bellnova-postgres</code>).</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Where is local data?</td><td>Docker named volumes mounted at <code>/var/lib/mysql</code> in each MariaDB container.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Is a DB port published to Windows?</td><td>No. All three show <code>3306/tcp</code> with no host mapping. A GUI needs a temporary forward (chapter 8).</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Foreign keys?</td><td>None. 0 FOREIGN KEY constraints in every Frappe database. Links are enforced by Frappe code.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Does git push move data?</td><td>No.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Is production backed up daily?</td><td>Script and timer exist in the repo; the timer is not listed on the server. Last manual backup seen: 2026-11-25.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Production DB contents?</td><td>Not queried: no DB credentials were used (read-only, secret rule).</td><td><span class="tag U">U</span></td></tr></table></section>
+
+<section id="c2"><h2>2. Database Fundamentals</h2>
+<p>Each concept is tied to something real in NXDESK.</p>
+<table><tr><th>Concept</th><th>Plain meaning</th><th>In NXDESK</th></tr>
+<tr><td>Database server / instance</td><td>The <code>mariadbd</code> process that serves many databases.</td><td>Container <code>nxerp-db-mariadb-standard-1</code> (one server, two site databases).</td></tr>
+<tr><td>Database / schema</td><td>A named folder of tables. In MariaDB the two words mean the same.</td><td><code>_ef340b4788ffbe8d</code> = the Helpdesk site's database.</td></tr>
+<tr><td>Table, row, column</td><td>A grid. A row is one record, a column one field.</td><td>Table <code>tabHD Ticket</code>, 53 rows locally, 60+ columns.</td></tr>
+<tr><td>Primary key</td><td>The column that uniquely names a row.</td><td>Column <code>name</code> varchar(140) in every Frappe table.</td></tr>
+<tr><td>Foreign key</td><td>A database-enforced pointer to another table's key.</td><td>None exist. <code>HD Ticket.customer</code> is only a varchar holding an <code>HD Customer.name</code>; Frappe checks it in Python.</td></tr>
+<tr><td>Index</td><td>A lookup structure that speeds queries.</td><td>On <code>tabHD Ticket</code>: <code>creation, modified, status, sla</code> and full-text on <code>subject, description</code>.</td></tr>
+<tr><td>Transaction</td><td>A group of changes that all happen or none do.</td><td>One web request = one transaction, committed at the end (chapter 12).</td></tr>
+<tr><td>Connection pool</td><td>Reusing open connections.</td><td>Frappe does not pool across requests: each gunicorn worker opens one connection per request/site (chapter 12).</td></tr>
+<tr><td>ORM</td><td>Code that turns objects into SQL.</td><td><code>frappe.get_doc(...).insert()</code>, <code>frappe.qb</code> (query builder).</td></tr>
+<tr><td>Migration</td><td>A controlled change of table structure/data.</td><td><code>bench migrate</code>, and patches listed in <code>patches.txt</code>.</td></tr>
+<tr><td>Backup</td><td>A restorable copy.</td><td><code>bench backup --with-files</code> (<code>deploy/scripts/backup.sh</code>).</td></tr></table>
+<h3>Frappe vocabulary</h3>
+<table><tr><th>Term</th><th>Meaning</th><th>Relationship</th></tr>
+<tr><td>Bench</td><td>A folder holding apps, sites and the process config.</td><td>Contains many sites and apps.</td></tr>
+<tr><td>Site</td><td>One tenant: its own database, files, <code>site_config.json</code>.</td><td>1 site = 1 database.</td></tr>
+<tr><td>App</td><td>Python package (frappe, erpnext, helpdesk, nxerp, india_compliance).</td><td>Installed per site; many apps share that site's one database.</td></tr>
+<tr><td>DocType</td><td>The definition of a record type (fields, permissions).</td><td>Each non-virtual DocType becomes a table <code>tab&lt;Name&gt;</code>.</td></tr>
+<tr><td>DocField</td><td>One field definition inside a DocType.</td><td>Stored in <code>tabDocField</code>; becomes a column.</td></tr>
+<tr><td>Document</td><td>One record of a DocType.</td><td>One row.</td></tr>
+<tr><td>Controller</td><td>The Python class with the DocType's logic (validate, on_update).</td><td>Runs before/after the INSERT.</td></tr></table>
+<div class="box">Many apps does not mean many databases. Site <code>hd.example.test</code> has frappe + telephony + helpdesk + nxerp, all in the single database <code>_ef340b4788ffbe8d</code>.</div></section>
+
+<section id="c3"><h2>3. Actual NXDESK Database Architecture</h2>
+<h3>Local Docker environment <span class="tag V">VERIFIED</span></h3>
+<table><tr><th>Database</th><th>Site</th><th>Apps installed</th><th>Tables</th><th>MariaDB container</th></tr>
+<tr><td><code>_47f6ec8e9c9f77af</code></td><td><code>erp.example.test</code></td><td>frappe, erpnext, payments, nxerp, india_compliance</td><td>800</td><td>mariadb-restricted</td></tr>
+<tr><td><code>_ef340b4788ffbe8d</code></td><td><code>hd.example.test</code></td><td>frappe, telephony, helpdesk, nxerp</td><td>329</td><td>mariadb-standard</td></tr>
+<tr><td><code>_f697081c82d64570</code></td><td><code>id.example.test</code> (identity)</td><td>frappe, nxerp</td><td>271</td><td>mariadb-standard</td></tr>
+<tr><td><code>_c09ed61809dd079c</code></td><td>not identified (no running backend references it)</td><td>?</td><td>767</td><td>mariadb-restricted</td></tr>
+<tr><td><code>nxerp_shared</code></td><td>not a Frappe site: shared read layer</td><td>plain SQL tables (24)</td><td>24</td><td>shared-db (MariaDB 11.8.9)</td></tr>
+<tr><td><code>_812d4f6bbe23bd00</code>, <code>_3fbf87de71b08455</code></td><td><code>nxerp-scratch.localhost</code>, <code>phase3.localhost</code></td><td>frappe, erpnext, helpdesk, nxerp</td><td>not counted</td><td>"scratch" stack (volume <code>nxerp-scratch_mariadb-data</code>); throw-away</td></tr></table>
+<p>Isolation tiers: the ERP site sits on the <b>restricted</b> server (own network <code>nxerp-db-restricted</code>), Helpdesk and identity on the <b>standard</b> server. A Helpdesk container cannot reach the ERP database server. <span class="tag V">V</span> (<code>db_host</code> values in each <code>common_site_config.json</code>).</p>
+<h3>Production (Hostinger, bare metal) <span class="tag V">VERIFIED</span> read-only</h3>
+<table><tr><th>Site</th><th>Database</th><th>Bench</th><th>Ports</th></tr>
+<tr><td><code>nxerp.nxsys.in</code></td><td><code>nxerp_db</code></td><td><code>/srv/apps/nxerp/frappe-bench</code></td><td>web 8005, socketio 9005, redis 13005/11005</td></tr>
+<tr><td><code>nxdesk.nxsys.in</code> (identity)</td><td><code>_cff2e701e0382be5</code></td><td>same bench as nxerp</td><td>same</td></tr>
+<tr><td><code>helpdesk.nxsys.in</code></td><td><code>helpdesk_db</code></td><td><code>/srv/apps/helpdesk/frappe-bench</code></td><td>web 8006, socketio 9006, redis 13006/11006</td></tr></table>
+<p>Host <code>srv1914640</code>, Ubuntu 24.04.4, MariaDB 10.11.14 as a systemd service, <code>db_host</code> = 127.0.0.1 (same machine, loopback only). The server also hosts many unrelated benches (agribot, aira, cashora and others); they are out of scope. <span class="tag V">V</span></p>
+<p><b>Production shared database <code>nxerp_shared</code>:</b> reported as not existing earlier in this project (agent report); not re-checked here without credentials. <span class="tag U">U</span></p>
+<h3>Staging / CI <span class="tag I">INFERRED</span></h3>
+<p>The workflows describe a Docker staging host and CI stacks created from nothing (<code>fresh-install-migrate</code>). Whether any GitHub run has executed them is <span class="tag U">UNKNOWN</span> from here; a workflow file in git is not proof it ran.</p></section>
+
+<section id="c4"><h2>4. Frappe Framework Database Internals</h2>
+<ul><li>Site selection: Frappe maps the HTTP <code>Host</code> header (or <code>--site</code> on the CLI) to a folder under <code>sites/</code>.</li>
+<li>Credentials: read from that site's <code>site_config.json</code> (<code>db_name</code>, <code>db_user</code>, <code>db_password</code>, <code>db_type</code>, optional <code>db_host</code>). <code>db_host</code> and <code>db_port</code> usually come from <code>common_site_config.json</code>. <span class="tag V">V</span> (files read, passwords redacted)</li>
+<li>Each site gets its own DB user whose name equals the DB name (<code>_ef34...</code>), so a site's user cannot read another site's database. <span class="tag V">V</span></li>
+<li>Row layout: standard columns <code>name, creation, modified, modified_by, owner, docstatus, idx</code>, then one column per field. Child tables store <code>parent, parenttype, parentfield</code>. Hidden <code>_comments, _assign, _liked_by, _user_tags, _seen</code> hold denormalised JSON. <span class="tag V">V</span></li>
+<li>Single DocTypes (settings) are rows in <code>tabSingles</code> (655 rows in hd). <span class="tag V">V</span></li>
+<li>Config precedence: site_config.json overrides common_site_config.json (upstream Frappe behaviour). Environment variables do not configure the DB directly; in compose they feed a one-shot "configurator" container that writes <code>common_site_config.json</code>. <span class="tag I">I</span> (configurator containers exist and exited 0; I did not read their command)</li></ul></section>
+
+<section id="c5"><h2>5. Local MariaDB Architecture</h2>
+<table><tr><th>Container</th><th>Image</th><th>Network</th><th>Volume</th><th>Ports</th></tr>
+<tr><td><code>nxerp-db-mariadb-standard-1</code></td><td>mariadb:11.8 (11.8.9)</td><td>nxerp-db-standard</td><td>nxerp-db_mariadb-standard-data</td><td>3306 internal only</td></tr>
+<tr><td><code>nxerp-db-mariadb-restricted-1</code></td><td>mariadb:11.8</td><td>nxerp-db-restricted</td><td>nxerp-db_mariadb-restricted-data</td><td>3306 internal only</td></tr>
+<tr><td><code>nxerp-shared-shared-db-1</code></td><td>mariadb:11.8</td><td>nxerp-shared_shared_db</td><td>nxerp-shared_shared-db-data</td><td>3306 internal only</td></tr></table>
+<p>Server flags: <code>--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci</code>. Tables: InnoDB (326) and MyISAM (3) in hd. <span class="tag V">V</span></p>
+<h3>All local containers (NXDESK-related)</h3>
+<table><tr><th>Stack</th><th>Containers</th><th>Purpose</th></tr>
+<tr><td>erp / hd / id</td><td>backend, queue-worker, scheduler, websocket, redis-cache, redis-queue, configurator</td><td>Frappe web (gunicorn), background jobs, cron, realtime, caches</td></tr>
+<tr><td>edge</td><td>nginx on 127.0.0.1:8180</td><td>Routes <code>erp.localhost / hd.localhost / id.localhost</code> to the right backend</td></tr>
+<tr><td>shared</td><td>shared-api (127.0.0.1:8210), projector, reconciler, shared-db</td><td>Hybrid read layer</td></tr>
+<tr><td>scratch</td><td>backend, proxy, db...</td><td>Disposable test stack; several containers exited</td></tr>
+<tr><td>bellnova-*</td><td>postgres, redis, seaweedfs</td><td>Another project, not NXDESK</td></tr></table>
+<p>Docker volumes are not in a Windows folder you can open. On Docker Desktop they live inside its Linux VM (path reported by Docker: <code>/var/lib/docker/volumes/&lt;name&gt;/_data</code>). <span class="tag V">V</span> for the path; <span class="tag I">I</span> for "inside the WSL2 VM".</p></section>
+
+<section id="c6"><h2>6. Local Database Physical Storage</h2>
+<pre>Docker Desktop VM
+  container nxerp-db-mariadb-standard-1  (the mariadbd PROCESS)
+     reads/writes /var/lib/mysql/           (datadir, verified: @@datadir)
+        = volume nxerp-db_mariadb-standard-data
+        = VM path /var/lib/docker/volumes/nxerp-db_mariadb-standard-data/_data
+              _ef340b4788ffbe8d/*.ibd   (one file per InnoDB table)</pre>
+<p><b>Server vs files:</b> the process answers SQL; the files are the data. Remove the container and the files remain. Remove the volume and the data is gone.</p>
+<table><tr><th>Event</th><th>Effect on data</th><th>Safety</th></tr>
+<tr><td>Container restart</td><td>Kept</td><td><span class="safeTag">safe</span></td></tr>
+<tr><td>Container removed (<code>docker rm</code>)</td><td>Kept (named volume survives)</td><td><span class="safeTag">safe</span></td></tr>
+<tr><td>Image rebuilt / new image tag</td><td>Kept; data is not in the image. Site files and apps live in <code>nxerp-*_sites</code> volumes.</td><td><span class="safeTag">safe</span></td></tr>
+<tr><td><code>docker compose stop</code> / <code>down</code></td><td>Kept</td><td><span class="safeTag">safe</span></td></tr>
+<tr><td><code>docker compose down -v</code>, <code>docker volume rm</code>, <code>docker system prune --volumes</code></td><td><b>Data destroyed</b></td><td><span class="dangerTag">DANGER</span></td></tr>
+<tr><td><code>bench drop-site</code> / <code>reinstall</code></td><td>That site's database dropped / wiped</td><td><span class="dangerTag">DANGER</span></td></tr>
+<tr><td>Recreating the environment with new empty volumes</td><td>Starts empty</td><td><span class="dangerTag">DANGER</span></td></tr></table>
+<div class="box danger">Note: 12 anonymous 64-hex volumes and several old stacks (<code>frappe-dev_*</code>, <code>nxerp-develop_*</code>, <code>nxerp-dev_*</code>) exist. Do not prune volumes until you know which hold data you still need. <span class="tag V">V</span></div></section>
+
+<section id="c7"><h2>7. Database Tables and DocType Mapping</h2>
+<p>Rule: DocType <code>HD Ticket</code> → table <code>tabHD Ticket</code>; child DocTypes also get tables. Backtick table names with spaces in SQL. <span class="tag V">V</span></p>
+<table><tr><th>Table</th><th>App</th><th>Purpose</th><th>Rows (hd site)</th></tr>
+<tr><td><code>tabDocType</code></td><td>frappe</td><td>Definition of every record type</td><td>357</td></tr>
+<tr><td><code>tabDocField</code></td><td>frappe</td><td>Every field of every DocType</td><td>4033</td></tr>
+<tr><td><code>tabUser</code></td><td>frappe</td><td>Logins (password hashes are in <code>__Auth</code>, not here)</td><td>27</td></tr>
+<tr><td><code>tabRole</code></td><td>frappe</td><td>Role names</td><td>39</td></tr>
+<tr><td><code>tabSingles</code></td><td>frappe</td><td>Settings documents (key/value)</td><td>655</td></tr>
+<tr><td><code>tabVersion</code></td><td>frappe</td><td>Change history (JSON diffs)</td><td>558</td></tr>
+<tr><td><code>tabCommunication</code></td><td>frappe</td><td>Emails/comments (ticket conversation)</td><td>192</td></tr>
+<tr><td><code>tabHD Ticket</code></td><td>helpdesk</td><td>Support tickets</td><td>53</td></tr>
+<tr><td><code>tabHD Agent</code>, <code>tabHD Team</code>, <code>tabHD Customer</code></td><td>helpdesk</td><td>Agents, teams, customer orgs</td><td>21 / 10 / n.c.</td></tr>
+<tr><td><code>tabNXERP Peer</code></td><td>nxerp</td><td>Registered sibling apps (identity site)</td><td>present in erp DB</td></tr>
+<tr><td><code>tabNXERP Enquiry</code></td><td>nxerp</td><td>Public contact-form messages</td><td>table not yet in local erp DB (migrate not run there)</td></tr>
+<tr><td><code>tabAccount</code>, <code>tabCustomer</code>, <code>tabItem</code>, <code>tabCompany</code></td><td>erpnext</td><td>Chart of accounts, customers, items, companies (2 companies locally)</td><td>—</td></tr>
+<tr><td><code>tabGSTIN</code></td><td>india_compliance</td><td>GSTIN records</td><td>—</td></tr></table>
+<p>Module split in the hd database (non-child DocTypes): Core 64, Desk 37, <b>Helpdesk 32</b>, Website 24, Integrations 18, Email 13, FTelephony 7, <b>NXERP Platform 6</b>. <span class="tag V">V</span></p>
+<p>Relationships are <b>logical</b>: a "Link" field stores the target's <code>name</code> text. No FK constraints (0 found). Sensitive tables (<code>tabUser</code>, <code>tabCommunication</code>, <code>__Auth</code>) were counted, never read.</p>
+<p>Shared database <code>nxerp_shared</code> tables: <code>entity_customer, entity_contact, entity_ticket_summary, entity_user_ref, entity_org_unit, entity_employee_ref, entity_project_ref, consumer_credential, consumer_grant, contract_registry, read_audit, sync_cursor, sync_metric, sync_dead_letter, schema_migrations</code> plus <code>ctl_*</code> and <code>v_*</code> views. <span class="tag V">V</span></p></section>
+
+<section id="c8"><h2>8. How to Access MariaDB Through DBeaver</h2>
+<div class="box">Current state: <b>not directly connectable.</b> No MariaDB container publishes a host port. <span class="tag V">VERIFIED</span> DBeaver connectivity was <b>not tested</b>; the steps below are instructions, not a verified result.</div>
+<table><tr><th>Parameter</th><th>Value</th><th>Label</th></tr>
+<tr><td>Database type</td><td>MariaDB</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Host</td><td><code>127.0.0.1</code> (only after you open the forward below)</td><td><span class="tag I">I</span></td></tr>
+<tr><td>Port</td><td>your choice, e.g. <code>13306</code> (not currently mapped)</td><td><span class="tag I">I</span></td></tr>
+<tr><td>Database</td><td><code>_ef340b4788ffbe8d</code> (Helpdesk site)</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Username</td><td><code>_ef340b4788ffbe8d</code> (the site's own user, same as DB name)</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Password</td><td><code>db_password</code> in <code>site_config.json</code> of site <code>hd.example.test</code> (see command below). Never paste it in chat or git.</td><td><span class="tag V">V</span> location</td></tr>
+<tr><td>Driver</td><td>MariaDB (DBeaver downloads it)</td><td><span class="tag V">V</span></td></tr>
+<tr><td>SSL</td><td>Not required inside Docker</td><td><span class="tag I">I</span></td></tr></table>
+<p>JDBC URL: <code>jdbc:mariadb://127.0.0.1:13306/_ef340b4788ffbe8d</code></p>
+<h3>Step 1. Find the password (read-only, run in PowerShell; it prints to your screen only)</h3>
+<pre><code class="cmd">docker exec nxerp-hd-backend-1 sh -c "grep db_password /home/frappe/frappe-bench/sites/hd.example.test/site_config.json"</code></pre>
+<p>Safe, read-only. Copy the value into DBeaver's password box, nowhere else.</p>
+<h3>Step 2. Open a temporary, localhost-only door (adds one container; changes no existing one)</h3>
+<pre><code class="cmd">docker run -d --name dbeaver-door --network nxerp-db-standard -p 127.0.0.1:13306:3306 alpine/socat TCP-LISTEN:3306,fork,reuseaddr TCP:mariadb-standard:3306</code></pre>
+<p>Binds to 127.0.0.1 only, so nothing outside your PC can reach it. Close it when done:</p>
+<pre><code class="cmd">docker rm -f dbeaver-door</code></pre>
+<p><span class="tag U">UNTESTED</span> The service alias <code>mariadb-standard</code> is the <code>db_host</code> the sites use, so it should resolve on that network. If the container name differs in your compose, use <code>nxerp-db-mariadb-standard-1</code>.</p>
+<h3>Step 3. DBeaver</h3>
+<ol><li>Install DBeaver Community from https://dbeaver.io/download/.</li><li>Database → New Database Connection → <b>MariaDB</b> → Next.</li>
+<li>Host <code>127.0.0.1</code>, Port <code>13306</code>, Database <code>_ef340b4788ffbe8d</code>, user <code>_ef340b4788ffbe8d</code>, password from step 1.</li>
+<li>Accept "Download driver files". Click <b>Test Connection</b>, then Finish.</li>
+<li>Expand the connection → Databases → <code>_ef340b4788ffbe8d</code> → Tables. Double-click <code>tabHD Ticket</code>: tabs <b>Properties</b> (columns), <b>Data</b> (rows), <b>Indexes</b>. Frappe has no foreign keys, so the ER Diagram tab will be empty.</li>
+<li>Right-click the connection → SQL Editor → New script, run the queries below.</li></ol>
+<p>Better and safer: create a read-only MariaDB user for DBeaver instead of using the site user. <span class="tag I">I</span> (needs root, not done).</p>
+<h3>Read-only SQL (safe)</h3>
+<pre><code class="cmd">SHOW TABLES;
+DESCRIBE `tabHD Ticket`;
+SELECT name, subject, status, priority, creation FROM `tabHD Ticket` ORDER BY creation DESC LIMIT 20;
+SELECT COUNT(*) FROM `tabHD Ticket`;
+SELECT status, COUNT(*) FROM `tabHD Ticket` GROUP BY status;
+SHOW INDEX FROM `tabHD Ticket`;</code></pre>
+<div class="box danger"><b>Avoid while exploring:</b> <code>INSERT, UPDATE, DELETE, DROP, TRUNCATE, ALTER</code>. In DBeaver, editing a cell in the grid and pressing Save writes to the database. Switch the connection to <b>Read-only</b> (Edit Connection → General → Security → "Read-only connection"). Also avoid reading <code>tabUser</code> and <code>__Auth</code> contents.</div>
+<h3>Alternative clients</h3>
+<p>Recommended: DBeaver Community (free, one tool for MariaDB, the production tunnel and Postgres elsewhere). HeidiSQL is lighter and Windows-only; use it only if you never need other engines. Adminer/phpMyAdmin would need a new web container and are not recommended.</p></section>
+
+<section id="c9"><h2>9. Complete Database Exploration Tutorial</h2>
+<h3>Tutorial A. Open the local database (command line, no GUI)</h3>
+<pre><code class="cmd">docker exec -it nxerp-db-mariadb-standard-1 sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'</code></pre>
+<p>Uses the root password from the container's own environment, so you never type it. Then:</p>
+<pre><code class="cmd">SHOW DATABASES;
+USE _ef340b4788ffbe8d;
+SHOW TABLES LIKE 'tabHD%';</code></pre>
+<h3>Tutorial B. Understand one table: <code>tabHD Ticket</code></h3>
+<ul><li>DocType <code>HD Ticket</code> (app helpdesk, module Helpdesk).</li><li>Key columns: <code>name</code> (PK, a number like 58), <code>subject</code>, <code>raised_by</code>, <code>status</code>, <code>priority</code>, <code>ticket_type</code>, <code>agent_group</code>, <code>customer</code>, <code>contact</code>, <code>sla</code>, <code>description</code> (longtext), <code>creation</code>, <code>modified</code>, <code>owner</code>.</li>
+<li>Indexes: PRIMARY(name), creation, modified, status, sla, full-text subject and description.</li>
+<li>Relations: <code>agent_group → tabHD Team</code>, <code>customer → tabHD Customer</code>, <code>ticket_type → tabHD Ticket Type</code>. Conversation rows are in <code>tabCommunication</code> with <code>reference_doctype='HD Ticket'</code> and <code>reference_name = ticket name</code>. Comments are in <code>tabHD Ticket Comment</code>.</li></ul>
+<pre><code class="cmd">SELECT c.name, c.communication_type, c.creation FROM tabCommunication c WHERE c.reference_doctype='HD Ticket' ORDER BY c.creation DESC LIMIT 10;</code></pre>
+<p>That query shows communication metadata only. Do not select email body columns in shared screens.</p>
+<h3>Tutorial C. Trace a Helpdesk ticket</h3>
+<table><tr><th>#</th><th>Stage</th><th>Where (all <span class="tag V">V</span>)</th></tr>
+<tr><td>1</td><td>User fills the form</td><td><code>apps/helpdesk/hd-frontend/src/pages/ticket/TicketNew.vue</code></td></tr>
+<tr><td>2</td><td>Frontend calls <code>createResource</code> with url <code>helpdesk.helpdesk.doctype.hd_ticket.api.new</code></td><td>TicketNew.vue line ~296; HTTP POST <code>/api/method/helpdesk.helpdesk.doctype.hd_ticket.api.new</code></td></tr>
+<tr><td>3</td><td>nginx edge → gunicorn backend; Frappe picks the site by Host header, checks the session cookie and CSRF token, and that the method is whitelisted</td><td><code>@frappe.whitelist()</code> on <code>new()</code></td></tr>
+<tr><td>4</td><td>Python builds the doc: <code>doctype="HD Ticket"</code>, <code>raised_by = session user</code></td><td><code>apps/helpdesk/helpdesk/helpdesk/doctype/hd_ticket/api.py:21</code></td></tr>
+<tr><td>5</td><td><code>frappe.get_doc(doc).insert()</code>: permissions, controller <code>validate</code>, hooks, then INSERT into <code>tabHD Ticket</code> (and child/<code>tabVersion</code> rows)</td><td>api.py; controller <code>hd_ticket.py</code></td></tr>
+<tr><td>6</td><td>Request ends; Frappe commits; JSON returned; Vue updates the page</td><td>frappe request handler</td></tr></table>
+<p>Verify it yourself after creating a ticket in the UI: <code>SELECT name, subject, raised_by, creation FROM `tabHD Ticket` ORDER BY creation DESC LIMIT 1;</code></p>
+<h3>Tutorial D. The <code>.env</code> files</h3><p>See chapter 10.</p>
+<h3>Tutorial E. Production persistence</h3><p>See chapter 16.</p>
+<h3>Tutorial F. Deployment and migrations</h3><p>See chapters 17 and 18.</p></section>
+
+<section id="c10"><h2>10. Environment Variables and <code>.env</code> Files</h2>
+<table><tr><th>File</th><th>Env</th><th>Purpose / keys (names only)</th><th>Git</th><th>Secrets?</th></tr>
+<tr><td><code>deploy/docker/compose/nxerp-develop/.env</code></td><td>local Docker</td><td>IMAGE, SITE_NAME, DB_ROOT_PASSWORD, ADMIN_PASSWORD, HRMS_*, PBT_* for the older single-stack dev compose</td><td>ignored</td><td>yes</td></tr>
+<tr><td><code>deploy/bootstrap/.env</code></td><td>local</td><td>NXERP_DB_ROOT_PASSWORD, NXERP_ADMIN_PASSWORD + the same keys, written by <code>bootstrap.sh</code></td><td>ignored</td><td>yes</td></tr>
+<tr><td><code>deploy/docker/compose/develop/.env.example</code>, <code>nxerp-develop/.env.example</code>, <code>deploy/env/staging-like/.env.example</code></td><td>templates</td><td>same names with placeholders</td><td>tracked</td><td>placeholders only</td></tr>
+<tr><td><code>deploy/env/isolated/*.env.example</code> (app, db, edge, erp, hd, id) → real <code>*.env</code></td><td>local isolated stacks</td><td>NXERP_DB_HOST (mariadb-standard / mariadb-restricted), root password, site names</td><td>examples tracked; real files ignored</td><td>real files yes</td></tr>
+<tr><td><code>deploy/env/{production,staging,shared}/*.example</code></td><td>templates</td><td>prod/staging/shared settings</td><td>tracked</td><td>placeholders</td></tr>
+<tr><td><code>deploy/baremetal/shared.env.example</code></td><td>Hostinger</td><td>SHARED_DB_HOST/PORT/NAME, SHARED_*_PASSWORD, SHARED_SOURCES_FILE</td><td>tracked</td><td>placeholders</td></tr>
+<tr><td><code>sites/common_site_config.json</code>, <code>sites/&lt;site&gt;/site_config.json</code></td><td>every bench</td><td>DB host/port/name/user/password, redis URLs, ports, encryption_key, NXERP flags</td><td>never in git</td><td><b>yes</b></td></tr></table>
+<p>Verified: <code>.gitignore</code> ignores <code>.env</code>, <code>.env.*</code> (except <code>.env.example</code>), <code>*.pem</code>, <code>*.key</code>, and the isolated/shared real env files. <span class="tag V">V</span></p>
+<p>Not found: a frontend <code>.env</code> carrying secrets. The Helpdesk frontend is built into the app and talks to the same origin. <span class="tag I">I</span> (not exhaustively read)</p>
+<p><b>Which are in use?</b> <code>nxerp-develop/.env</code> and <code>bootstrap/.env</code> belong to the older single-stack dev flow; the running stacks are named <code>nxerp-erp / -hd / -id / -db / -shared</code> (isolated stacks), driven by <code>deploy/env/isolated/*.env</code> and <code>deploy/scripts/stack.sh</code>. So the two ignored <code>.env</code> files are probably redundant. <span class="tag I">I</span></p></section>
+
+<section id="c11"><h2>11. Frappe Configuration Files</h2>
+<table><tr><th>File</th><th>Holds</th><th>Seen in this system</th></tr>
+<tr><td><code>common_site_config.json</code></td><td>Settings for all sites in the bench</td><td>local: <code>db_host</code> "mariadb-restricted" / "mariadb-standard", redis URLs, <code>socketio_port</code>; prod: redis 127.0.0.1:13005 etc., web 8005</td></tr>
+<tr><td><code>site_config.json</code></td><td>One site</td><td><code>db_name, db_user, db_password, db_type, encryption_key, installed_apps, host_name</code>, <code>nxerp_site_role</code> (app / identity), <code>nxerp_shared_publish</code>, <code>nxerp_shared_read</code>, <code>maintenance_mode</code></td></tr>
+<tr><td><code>sites/apps.txt</code></td><td>App order</td><td>frappe, payments, erpnext, telephony, helpdesk, nxerp (the bench's installed packages; each site installs a subset)</td></tr>
+<tr><td><code>deploy/apps.json</code>, <code>deploy/versions.env</code></td><td>Pinned app versions for builds</td><td>tracked, CI-checked by <code>check_pins.py</code></td></tr>
+<tr><td>Compose files</td><td>Container wiring</td><td><code>deploy/docker/compose/{isolated,shared,develop,...}</code></td></tr></table>
+<div class="box danger">The <code>encryption_key</code> in <code>site_config.json</code> decrypts stored passwords/API secrets. A database backup without it cannot restore encrypted fields. Back it up separately and never commit it.</div></section>
+
+<section id="c12"><h2>12. Database Connection Lifecycle</h2>
+<pre>1. Request arrives with Host: hd.localhost
+2. Frappe resolves site folder  sites/hd.example.test   (host_name / default_site)
+3. frappe.init(site) reads common_site_config.json + site_config.json (site wins)
+4. frappe.connect() opens ONE MariaDB connection with db_user/db_password to db_host:db_port
+5. All queries of this request use that connection, in one transaction
+6. End of request: frappe.db.commit()  (or rollback on exception) ; connection closed
+7. Background jobs (queue-worker) repeat steps 2-6 per job</pre>
+<p><span class="tag I">INFERRED</span> from Frappe's architecture and the verified config layout; I did not read the framework's request handler in this pass. Unlike a Django <code>DATABASE_URL</code>, there is no single connection string: the credentials sit in per-site JSON files created by <code>bench new-site</code>, which also created the DB and its user. Gunicorn runs 41 workers locally (<code>gunicorn_workers</code>), each opening its own connection, so MariaDB's <code>max_connections</code> matters on busy servers. <span class="tag V">V</span> for the 41.</p></section>
+
+<section id="c13"><h2>13. Frontend-to-Database Data Flow</h2>
+<pre>Browser (Vue SPA / Desk)
+  | HTTPS  POST /api/method/...   (cookie + X-Frappe-CSRF-Token)
+nginx edge      local 127.0.0.1:8180  |  prod: nginx + certbot, upstream nxerp_web 127.0.0.1:8005
+  |
+gunicorn (Frappe backend)  -> picks site -> auth -> permission -> whitelisted function
+  |
+Controller / ORM  (frappe.get_doc().insert(), frappe.qb)
+  |  SQL over TCP to db_host:3306
+MariaDB  -> InnoDB writes tab* tables -> COMMIT
+  |
+Redis (cache, queue, realtime)  <- side channel: cache invalidation, background jobs, socket.io events
+  |
+JSON response -> Vue updates UI</pre>
+<p>The same path is used by the public enquiry form: <code>POST /api/method/nxerp.api.enquiry.submit</code> (guest allowed, rate limited 6/hour) writes <code>NXERP Enquiry</code>. <span class="tag V">V</span> (code in this repo, tests pass locally). Security is on the server (permission checks), not in what the UI hides.</p></section>
+
+<section id="c14"><h2>14. Docker and Persistent Storage</h2>
+<p>Chain: Docker → image <code>nxerp:0.0.1-...</code> (apps baked in) → bench in the container → site in volume <code>nxerp-&lt;stack&gt;_sites</code> → MariaDB container → volume <code>nxerp-db_mariadb-*-data</code>.</p>
+<table><tr><th>Volume</th><th>Holds</th></tr>
+<tr><td><code>nxerp-db_mariadb-standard-data</code></td><td>hd and id site databases</td></tr>
+<tr><td><code>nxerp-db_mariadb-restricted-data</code></td><td>erp site database</td></tr>
+<tr><td><code>nxerp-shared_shared-db-data</code></td><td><code>nxerp_shared</code></td></tr>
+<tr><td><code>nxerp-erp_sites</code>, <code>nxerp-hd_sites</code>, <code>nxerp-id_sites</code></td><td>site folders: site_config.json, public/private files, backups</td></tr>
+<tr><td><code>nxerp-*_redis-queue-data</code></td><td>queued jobs</td></tr>
+<tr><td>older: <code>frappe-dev_*</code>, <code>nxerp-develop_*</code>, <code>nxerp-dev_*</code>, <code>nxerp-scratch_*</code>, <code>frappe-helpdesk-docker_mariadb-data</code></td><td>previous experiments; contents not inspected <span class="tag U">U</span></td></tr></table>
+<p>The "configurator" containers show <b>Exited (0)</b> on purpose: they run once to write config and stop. The Exited (137/1) scratch containers are old experiments. <span class="tag V">V</span></p>
+<p>Data-loss scenarios: volume deletion; <code>down -v</code>; <code>drop-site</code>; losing <code>site_config.json</code> (the DB survives but you lose its password/encryption_key); Docker Desktop reset/uninstall (deletes the VM and all volumes).</p></section>
+
+<section id="c15"><h2>15. Production Database Architecture</h2>
+<pre>User browser --HTTPS--> nginx (certbot TLS) on srv1914640
+   nxdesk.nxsys.in / nxerp.nxsys.in --> 127.0.0.1:8005 (gunicorn, bench /srv/apps/nxerp/frappe-bench)
+   helpdesk.nxsys.in                --> 127.0.0.1:8006 (gunicorn, bench /srv/apps/helpdesk/frappe-bench)
+both benches --TCP 127.0.0.1:3306--> MariaDB 10.11.14 (systemd, same host)
+        databases: nxerp_db, _cff2e701e0382be5 (nxdesk), helpdesk_db
+Redis per bench on 127.0.0.1 (13005/11005 and 13006/11006)
+Process control: systemd units nxerp-* and helpdesk-*</pre>
+<p>All <span class="tag V">VERIFIED</span> by read-only ssh (files, <code>systemctl</code>, <code>ls</code>). The provider is Hostinger (documented in <code>docs/runbooks/hostinger-bare-metal-hosting.md</code>). MariaDB data directory path and whether MariaDB listens only on loopback were not checked. <span class="tag U">U</span></p></section>
+
+<section id="c16"><h2>16. Production Data Persistence</h2>
+<ol><li>User creates a ticket in the browser at <code>helpdesk.nxsys.in</code>.</li><li>nginx forwards to gunicorn 8006.</li><li>Frappe reads <code>sites/helpdesk.nxsys.in/site_config.json</code> (<code>db_name=helpdesk_db</code>, host 127.0.0.1).</li><li>Python inserts and the request commits to MariaDB, writing into its data directory on the server's disk.</li><li>Restarting services, rsyncing a new app version or rebuilding assets does not touch that directory.</li></ol>
+<p>What keeps data safe is that the database lives in a separate service from the app code. What is <b>not</b> verified: disk redundancy, MariaDB data directory location, and off-server copies. <span class="tag U">U</span></p></section>
+
+<section id="c17"><h2>17. GitHub and CI/CD Database Relationship</h2>
+<table><tr><th>Question</th><th>Answer</th><th>Label</th></tr>
+<tr><td>Does pushing to GitHub transfer records?</td><td>No. Git holds code, never databases or <code>site_config.json</code>.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Does merging to main transfer records?</td><td>No.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Does a deploy replace the database?</td><td>No. Deploy replaces code; the DB is a different service/volume.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Does CI run migrations?</td><td><code>ci.yml</code>: yes, on a throw-away stack (<code>fresh-install-migrate</code>). <code>deploy-staging.yml</code> / <code>deploy-production.yml</code>: yes via <code>deploy.sh → migrate.sh</code> (backup → maintenance mode → <code>bench migrate</code> → health check, auto-rollback). Production is manual (<code>workflow_dispatch</code>), stable tags only, gated by a GitHub Environment.</td><td><span class="tag V">V</span> in files; <span class="tag U">U</span> whether any run happened</td></tr>
+<tr><td>How is the live Hostinger server actually deployed?</td><td>By <code>/srv/apps/deploy-nxerp-apps.sh &lt;sha&gt;</code> (rsync + build). It does <b>not</b> run <code>bench migrate</code>; we run migrate by hand. The Docker-based GitHub pipelines are therefore not the live path.</td><td><span class="tag V">V</span></td></tr>
+<tr><td>Can a deploy destroy data?</td><td>The scripted path backs up first. The manual Hostinger path has no automatic backup, and a failed migrate can leave a half-migrated DB. Risk is real.</td><td><span class="tag V">V</span></td></tr></table></section>
+
+<section id="c18"><h2>18. Database Migrations</h2>
+<ul><li><b>What:</b> structure changes (new DocType → new table; new field → new column) plus data patches. <code>bench migrate</code> syncs every installed app's DocType JSON to the schema, runs pending patches from each app's <code>patches.txt</code>, rebuilds caches.</li>
+<li><b>Custom fields:</b> stored as <code>Custom Field</code> rows (fixtures) and applied as columns on migrate.</li>
+<li><b>No down-migrations.</b> Rollback = restore a backup (<code>migrate.sh</code> says so). <span class="tag V">V</span></li>
+<li><b>Rule here:</b> every patch idempotent and listed in <code>patches.txt</code> (CLAUDE.md). <span class="tag V">V</span></li>
+<li><b>Example gap:</b> the local ERP DB has no <code>tabNXERP Enquiry</code>: code was updated but migrate has not run there. Live Hostinger needs the same migrate after deploy of commit <code>c45eac2df</code>. <span class="tag V">V</span> local, <span class="tag I">I</span> live</li>
+<li>Difference from inserting records: migrate changes the schema for every site; inserts add rows to one table.</li></ul>
+<pre><code class="cmd"># on the server, per site, as the deploy user. CHANGES THE DATABASE: take a backup first (chapter 19).
+cd /srv/apps/nxerp/frappe-bench &amp;&amp; bench --site nxerp.nxsys.in migrate</code></pre></section>
+
+<section id="c19"><h2>19. Database Backup and Recovery</h2>
+<table><tr><th>Item</th><th>Status</th></tr>
+<tr><td><code>bench backup --with-files</code></td><td>Supported. Writes <code>*-database.sql.gz</code>, public and private file tars, and a site_config copy into <code>sites/&lt;site&gt;/private/backups</code>. <span class="tag V">V</span></td></tr>
+<tr><td><code>deploy/scripts/backup.sh</code> (Docker) and <code>deploy/baremetal/backup/nxdesk-backup.*</code></td><td>Exist in git: daily 02:30, keep 14 days, optional age encryption and rsync off-site. <span class="tag V">V</span></td></tr>
+<tr><td>Timer on Hostinger</td><td><b>Not installed/active</b>: <code>systemctl list-timers --all</code> showed no nxdesk backup timer. <span class="tag V">V</span></td></tr>
+<tr><td>Backups present on Hostinger</td><td><code>20261125_233510-nxerp_nxsys_in-*</code> in the nxerp site's backup folder (manual, 2026-11-25). <code>/var/backups/nxdesk</code> was not confirmed. The script's site list contains only helpdesk and nxerp; the <code>nxdesk.nxsys.in</code> identity site is commented out. <span class="tag V">V</span></td></tr>
+<tr><td>Off-server copy / retention</td><td>Not configured as far as seen. <span class="tag U">U</span></td></tr>
+<tr><td>Local developer DB backup</td><td>No schedule. A volume loss loses everything. <span class="tag I">I</span></td></tr></table>
+<h3>Safe, read-only check of what backups exist</h3>
+<pre><code class="cmd">ssh nxerp-hostinger "ls -la /srv/apps/nxerp/frappe-bench/sites/nxerp.nxsys.in/private/backups | tail"</code></pre>
+<h3>Take a backup (writes files, changes no data)</h3>
+<pre><code class="cmd">cd /srv/apps/nxerp/frappe-bench &amp;&amp; bench --site nxerp.nxsys.in backup --with-files</code></pre>
+<h3>Restore (DANGER: overwrites the site's database)</h3>
+<p>Needs: the three backup files, the site's <code>encryption_key</code>, a MariaDB admin account. Follow <code>docs/runbooks/backup-restore.md</code>. Never run on production without a fresh backup and approval.</p>
+<p>If the Docker volume is lost: data gone unless a backup exists. If the production server dies: only off-server copies survive; none are confirmed. <span class="tag U">U</span></p></section>
+
+<section id="c20"><h2>20. Security and Configuration Risks</h2>
+<table><tr><th>#</th><th>Finding</th><th>Severity</th><th>Action</th></tr>
+<tr><td>1</td><td>No <code>.env</code>, <code>site_config.json</code>, <code>.pem</code> or key file was ever committed (searched all history by file name); a pattern search of tracked files found no hard-coded long secrets. Limits: pattern search is heuristic. <span class="tag V">V</span></td><td>good</td><td>Add a secret scanner (gitleaks) to CI.</td></tr>
+<tr><td>2</td><td>Daily backup is not running on production; the identity site is not in the list; no verified off-server copy. <span class="tag V">V</span></td><td>HIGH</td><td>Install the timer, add <code>nxdesk.nxsys.in</code>, set <code>OFFSITE</code>/<code>AGE_RECIPIENT</code> (owner's decision), test a restore.</td></tr>
+<tr><td>3</td><td>Production passwords appeared in a screenshot during setup. <span class="tag V">V</span></td><td>MEDIUM</td><td>Rotate those credentials and avoid screenshots of credentials.</td></tr>
+<tr><td>4</td><td>Local site configs have <code>developer_mode:1</code>, <code>allow_tests:1</code>; fine locally only. <span class="tag V">V</span></td><td>low</td><td>Never copy to prod.</td></tr>
+<tr><td>5</td><td>Live deploy script does not migrate or back up. <span class="tag V">V</span></td><td>MEDIUM</td><td>Take a backup before each manual migrate.</td></tr>
+<tr><td>6</td><td>Two ignored <code>.env</code> files hold local root/admin passwords on this laptop. <span class="tag V">V</span></td><td>low</td><td>Delete if unused.</td></tr>
+<tr><td>7</td><td>The server hosts many unrelated benches next to NXDESK. <span class="tag V">V</span></td><td>info</td><td>Keep DB users per site; confirm no shared root usage.</td></tr></table></section>
+
+<section id="c21"><h2>21. Current Architecture Evaluation</h2>
+<table><tr><th>Dimension</th><th>Assessment</th></tr>
+<tr><td>Database isolation</td><td>Good locally: one DB per site, per-site DB user, two server tiers. Production: one MariaDB service for all sites; isolation is by DB user only.</td></tr>
+<tr><td>Application isolation</td><td>ERP and Helpdesk are different sites and benches in production and containers locally.</td></tr>
+<tr><td>Consistency</td><td>No FKs, by design; Frappe validates links. Cross-app consistency relies on the outbox → projector → <code>nxerp_shared</code> flow, which is not live in production.</td></tr>
+<tr><td>Cross-app communication</td><td>Through HTTP APIs and the shared read layer. Locally the ERP feed returned 401 earlier (open item).</td></tr>
+<tr><td>Backup and recovery</td><td>Weakest point (chapter 19).</td></tr>
+<tr><td>Scalability and operations</td><td>Single host, single MariaDB: fine for the current size; a single point of failure.</td></tr>
+<tr><td>Onboarding a new app</td><td>Cheap by design (registry + hooks).</td></tr></table>
+<p><b>Do all apps need their own databases?</b> No. Each <i>site</i> needs one. Apps that must see the same users/permissions should share a site; apps with separate data ownership (ERP finance vs support) can be separate sites. Keep inside a boundary: ledgers, payroll, tickets. Share only reference data (customer id, contact, org unit) through the shared layer. Decisions to revisit before expanding: where accounts are created (identity site), off-server backups, a staging environment, and whether the Docker CI pipeline or the Hostinger bare-metal path is the single true deploy path.</p></section>
+
+<section id="c22"><h2>22. Future NXDESK Database Architecture Considerations</h2>
+<ul><li>Adding HRMS/Projects: a new site (or new bench) plus a registry entry; no change to existing databases.</li>
+<li>Prefer one database user per site, a read-only user for analysts, and a replica/backup copy for reporting before putting BI tools on live data.</li>
+<li>If the shared layer goes live, give it its own MariaDB accounts (script <code>deploy/baremetal/setup-shared-layer.sh</code>) and include <code>nxerp_shared</code> in the backup list.</li>
+<li>Consider a separate database host once load or compliance requires it. Not needed now.</li></ul></section>
+
+<section id="c23"><h2>23. Troubleshooting and FAQ</h2>
+<details><summary>DBeaver says "connection refused".</summary>No port is published. Run the socat door (chapter 8) and use 127.0.0.1:13306.</details>
+<details><summary>"Table doesn't exist" for <code>tabHD Ticket</code>.</summary>You are connected to the wrong database (erp or id sites have no Helpdesk tables), or the name needs backticks.</details>
+<details><summary>Access denied for the site user.</summary>The password in <code>site_config.json</code> changed, or you used root's password with a site user name.</details>
+<details><summary>I pushed code but the live site did not change.</summary>Push does not deploy. Run the Hostinger deploy script, then migrate and restart.</details>
+<details><summary>The site shows an error after deploy.</summary>Usually a missing migrate. A new DocType's table does not exist until <code>bench migrate</code>.</details>
+<details><summary>Where is my data after <code>docker compose down</code>?</summary>Still in the volumes. Only <code>-v</code> deletes them.</details></section>
+
+<section id="c24"><h2>24. Glossary</h2>
+<p><b>Bench</b> folder of apps and sites. <b>Site</b> one tenant with one database. <b>DocType</b> record type definition. <b>Document</b> a record. <b>tab-prefix</b> table naming for DocTypes. <b>site_config.json</b> per-site config including DB credentials. <b>common_site_config.json</b> bench-wide config. <b>Patch</b> a one-off data/schema update run by migrate. <b>Volume</b> Docker-managed storage that outlives containers. <b>Datadir</b> the folder where MariaDB keeps its files. <b>Outbox/projector</b> the shared-layer pipeline that copies facts from app sites to <code>nxerp_shared</code>. <b>Idempotent</b> safe to run twice.</p></section>
+
+<section id="c25"><h2>25. Final System Architecture Reference (quick card)</h2>
+<table><tr><th>Item</th><th>Value</th></tr>
+<tr><td>Local DB connection</td><td>not published; use socat door to <code>127.0.0.1:13306</code>; JDBC <code>jdbc:mariadb://127.0.0.1:13306/_ef340b4788ffbe8d</code>; password: site_config.json of hd.example.test</td></tr>
+<tr><td>DB to site</td><td>_47f6… erp; _ef34… hd; _f697… id; _cff2… nxdesk (prod); nxerp_db (prod nxerp); helpdesk_db (prod helpdesk)</td></tr>
+<tr><td>Containers</td><td>nxerp-db-mariadb-standard-1, nxerp-db-mariadb-restricted-1, nxerp-shared-shared-db-1, nxerp-{erp,hd,id}-backend-1</td></tr>
+<tr><td>Volumes</td><td>nxerp-db_mariadb-standard-data, nxerp-db_mariadb-restricted-data, nxerp-shared_shared-db-data, nxerp-{erp,hd,id}_sites</td></tr>
+<tr><td>Safe commands</td><td><code>docker ps</code>, <code>docker volume ls</code>, <code>SHOW DATABASES</code>, <code>SHOW TABLES</code>, <code>DESCRIBE</code>, <code>SELECT ... LIMIT</code>, <code>SELECT COUNT(*)</code></td></tr>
+<tr><td>Backups</td><td>manual 2026-11-25 on nxerp site; timer not active; off-site unknown</td></tr>
+<tr><td>Unknowns needing access</td><td>production DB contents and size; MariaDB datadir and bind address; whether <code>/var/backups/nxdesk</code> exists; off-server copies; GitHub Actions run history; existence of <code>nxerp_shared</code> in production; contents of old volumes</td></tr></table>
+<h3>Diagrams (Mermaid source, renders in GitHub, VS Code or mermaid.live)</h3>
+<p>Offline pages cannot load a diagram library, so sources are given as text; the ASCII diagrams in chapters 6, 12, 13 and 15 show the same flows.</p>
+<details><summary>Diagram 1: local database architecture</summary><pre><code class="cmd">flowchart LR
+  subgraph Docker Desktop VM
+    EDGE[nginx :8180] --> ERP[erp-backend] & HD[hd-backend] & ID[id-backend]
+    ERP --> DBR[(mariadb-restricted)]
+    HD --> DBS[(mariadb-standard)]
+    ID --> DBS
+    DBR --- VR[[volume restricted-data]]
+    DBS --- VS[[volume standard-data]]
+    SH[shared-api :8210] --> DBH[(nxerp_shared)]
+  end
+  ERP -. site_config.json .- CFG[nxerp-erp_sites volume]</code></pre></details>
+<details><summary>Diagram 2: production</summary><pre><code class="cmd">flowchart LR
+  U[User] --> N[nginx + certbot] --> G1[gunicorn 8005 nxerp bench] & G2[gunicorn 8006 helpdesk bench]
+  G1 & G2 --> M[(MariaDB 10.11 127.0.0.1:3306)]
+  G1 & G2 --> R[Redis]
+  M -.UNKNOWN datadir / off-server copy.- X[?]</code></pre></details>
+<details><summary>Diagram 5: deploy vs data</summary><pre><code class="cmd">flowchart LR
+  GH[GitHub push/merge: code only] --> DEP[deploy-nxerp-apps.sh: rsync + build]
+  DEP --> MIG[bench migrate: schema + patches, manual]
+  DB[(Records)] -. untouched by code deploy .- DEP
+  MIG --> DB</code></pre></details>
+<details><summary>Diagram 6: backup lifecycle</summary><pre><code class="cmd">flowchart LR
+  T[systemd timer 02:30 - NOT ACTIVE] --> B[bench backup --with-files] --> L[/var/backups/nxdesk, 14 days]
+  L -. optional .-> A[age encrypt] -.-> O[off-site UNKNOWN]
+  L --> RS[restore: site restore + encryption_key]</code></pre></details>
+</section>
+</main>
+<script>
+(function(){
+ var toc=document.getElementById('toc'),secs=[].slice.call(document.querySelectorAll('main section'));
+ secs.forEach(function(s){var a=document.createElement('a');a.href='#'+s.id;a.textContent=s.querySelector('h2').textContent;toc.appendChild(a)});
+ document.querySelectorAll('pre').forEach(function(p){var b=document.createElement('button');b.className='copy';b.textContent='Copy';b.onclick=function(){var t=p.querySelector('code').innerText;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){b.textContent='Copied'},function(){var r=document.createRange();r.selectNodeContents(p.querySelector('code'));var s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Selected, press Ctrl+C'});setTimeout(function(){b.textContent='Copy'},1800)};p.appendChild(b)});
+ document.getElementById('q').addEventListener('input',function(e){var v=e.target.value.toLowerCase();secs.forEach(function(s){s.style.display=(!v||s.innerText.toLowerCase().indexOf(v)>-1)?'':'none'});toc.querySelectorAll('a').forEach(function(a,i){a.style.display=secs[i].style.display})});
+ document.getElementById('theme').onclick=function(){var d=document.body.classList;if(d.contains('dark')){d.remove('dark');d.add('light')}else{d.remove('light');d.add('dark')}};
+ window.addEventListener('scroll',function(){var y=scrollY+80,cur=secs[0];secs.forEach(function(s){if(s.offsetTop<=y)cur=s});toc.querySelectorAll('a').forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+cur.id)})});
+})();
+</script>
+</body>
+</html>

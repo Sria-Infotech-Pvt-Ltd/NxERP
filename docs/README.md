@@ -11,6 +11,7 @@ labelled **FACT** (verified, with evidence), **ASSUMPTION** or **DECISION**; whe
 | Add an app (HRMS, Project Management, ...) | [guides/how-to-add-an-app.md](guides/how-to-add-an-app.md) |
 | See every existing, planned and proposed application | [ecosystem/application-registry.md](ecosystem/application-registry.md) ([how the lists differ](ecosystem/README.md)) |
 | Work on the hybrid database programme (branches, worktrees) | [governance/hybrid-programme-workflow.md](governance/hybrid-programme-workflow.md) |
+| Work on the shared database layer or the AIRA / Project Budgeting feeds (branch `feat/shared-layer-external-sources`) | [architecture-isolation/shared-layer-developer-guide.md](architecture-isolation/shared-layer-developer-guide.md) |
 | Find out what is done and what is open | [PROGRESS.md](PROGRESS.md), [acceptance/acceptance-report.md](acceptance/acceptance-report.md) |
 | Run the full Docker stack correctly (containers, site roles, peers, SSO; for agents) | [runbooks/docker-local-stack-for-agents.md](runbooks/docker-local-stack-for-agents.md) |
 | Fix a login or environment problem | [runbooks/login-recovery.md](runbooks/login-recovery.md), [guides/troubleshooting.md](guides/troubleshooting.md) |
