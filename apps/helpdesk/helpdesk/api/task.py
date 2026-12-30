@@ -12,6 +12,7 @@ from helpdesk.helpdesk.doctype.hd_task.hd_task import HDTask, allowed_statuses_f
 from helpdesk.integrations.external import hrms, pbt, pbt_task_sync
 from helpdesk.integrations.external.client import ExternalAPIError
 from helpdesk.integrations.external.mapping import map_aira_employee_to_user, map_aira_employees_to_users
+from helpdesk.integrations.shared import employees as shared_employees
 from helpdesk.utils import agent_only, is_frappe_version
 
 DOCTYPE = "HD Task"
@@ -270,7 +271,8 @@ def get_hrms_employees() -> list[dict]:
     """HRMS employees. `user` is the active agent with a Confirmed AIRA link to the employee id, else None (that
     employee can be recorded on a task but is not assigned to anyone). An email never decides `user`."""
     refuse_restricted_employee()
-    employees = external_call(hrms.get_employees)
+    # a shared-layer copy (display only, refreshed every few minutes) when the site switched it on and it is fresh; else AIRA itself
+    employees = shared_employees.get_employees() or external_call(hrms.get_employees)
     users = map_aira_employees_to_users([e["employee_id"] for e in employees])
     return [{**e, "user": users.get(e["employee_id"])} for e in employees]
 

@@ -15,7 +15,7 @@ import requests
 from frappe.tests.utils import FrappeTestCase
 
 from helpdesk.integrations.erpnext.utils import should_sync
-from helpdesk.integrations.shared import api, command_client, read_client
+from helpdesk.integrations.shared import api, command_client, employees, read_client
 from helpdesk.integrations.shared.settings import refuse_customer_write
 
 ENV = {
@@ -745,6 +745,142 @@ class TestCustomerCardAndActions(SharedCase):
             self.assertNotIn("import nxerp", text, path.name)
             self.assertNotIn("import erpnext", text, path.name)
             self.assertNotIn("from erpnext", text, path.name)
+
+
+def employee_row(n=1, **extra) -> dict:
+    return {
+        "entity_id": f"EMP-{n:04d}",
+        "tenant_id": "ORG-001",
+        "source_modified": "2026-12-30 10:00:00.000000",
+        "synced_at": now_stamp(5),
+        "display_name": f"Test Person {n}",
+        "department": "Support",
+        "designation": "Agent",
+        "manager_employee_id": None,
+        "active": 1,
+        **extra,
+    }
+
+
+def employee_route(rows=None, last_success_ago=30, metrics_response=None, list_response=None):
+    """requests.get stand-in: the employee_ref list (one page, or two when `rows` has more than the page we ask for) and /v1/metrics."""
+    import time
+
+    rows = [employee_row(1), employee_row(2)] if rows is None else rows
+
+    def fake_get(url, **kwargs):
+        if url.endswith("/v1/metrics"):
+            value = metrics_response or response(
+                200, {"projector": {"aira_hrms.last_success": time.time() - last_success_ago}}
+            )
+        else:
+            limit = kwargs["params"]["limit"]
+            after = kwargs["params"].get("after", "")
+            rest = [r for r in rows if r["entity_id"] > after]
+            page = rest[:limit]
+            value = list_response or response(
+                200, {"data": page, "next_after": page[-1]["entity_id"] if len(rest) > limit else None}
+            )
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return fake_get
+
+
+class TestSharedEmployees(SharedCase):
+    """The task form's employee list from the shared copy: display only, and never worse than asking AIRA."""
+
+    def setUp(self):
+        super().setUp()
+        conf = patch.dict(frappe.conf, {"nxerp_shared_employees": 1})
+        conf.start()
+        self.addCleanup(conf.stop)
+        frappe.cache.delete_value(employees.CACHE_KEY)
+        self.addCleanup(frappe.cache.delete_value, employees.CACHE_KEY)
+
+    def read(self, **kwargs):
+        with patch.object(read_client.requests, "get", side_effect=employee_route(**kwargs)) as get:
+            return employees.get_employees(), get
+
+    def test_a_fresh_copy_gives_the_list_in_the_shape_the_task_form_uses(self):
+        result, get = self.read()
+        self.assertEqual([e["employee_id"] for e in result], ["EMP-0001", "EMP-0002"])
+        self.assertEqual(
+            result[0],
+            {
+                "employee_id": "EMP-0001",
+                "employee_name": "Test Person 1",
+                "email": None,
+                "department": "Support",
+                "designation": "Agent",
+                "source": "shared",
+            },
+        )
+        call = next(c for c in get.call_args_list if "/v1/employee_ref" in c.args[0])
+        self.assertEqual(call.kwargs["headers"]["Authorization"], f"Bearer {ENV['NXDESK_SHARED_API_TOKEN']}")
+
+    def test_only_active_people_with_a_name_are_listed_and_every_page_is_read(self):
+        rows = [employee_row(n) for n in range(1, 451)]
+        rows[4]["active"] = 0
+        rows[5]["display_name"] = None
+        result, get = self.read(rows=rows)
+        self.assertEqual(len(result), 448)
+        pages = [c for c in get.call_args_list if "/v1/employee_ref" in c.args[0]]
+        self.assertEqual(len(pages), 3)
+
+    def test_the_answer_is_cached_for_a_minute(self):
+        _, first = self.read()
+        again, second = self.read()
+        self.assertEqual(len(again), 2)
+        self.assertEqual([c for c in second.call_args_list if "/v1/employee_ref" in c.args[0]], [])
+
+    def test_every_unusable_copy_answers_none_so_the_caller_asks_aira(self):
+        cases = {
+            "sync quiet for an hour": dict(last_success_ago=3600),
+            "no metrics": dict(metrics_response=response(500, {})),
+            "read api down": dict(list_response=requests.exceptions.ConnectionError()),
+            "denied": dict(list_response=response(403, {})),
+            "bad body": dict(list_response=response(200, {"data": "x"})),
+            "empty": dict(rows=[]),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(name):
+                frappe.cache.delete_value(employees.CACHE_KEY)
+                result, _ = self.read(**kwargs)
+                self.assertIsNone(result)
+
+    def test_switched_off_or_unconfigured_nothing_is_sent(self):
+        with patch.dict(frappe.conf, {"nxerp_shared_employees": 0}):
+            with patch.object(read_client.requests, "get") as get:
+                self.assertIsNone(employees.get_employees())
+        get.assert_not_called()
+        with patch.dict("os.environ", {"NXDESK_SHARED_API_TOKEN": ""}):
+            with patch.object(read_client.requests, "get") as get:
+                self.assertIsNone(employees.get_employees())
+        get.assert_not_called()
+
+    def test_the_task_form_endpoint_uses_the_copy_and_falls_back_to_aira(self):
+        from helpdesk.api import task as task_api
+
+        aira = [{"employee_id": "E-9", "employee_name": "From AIRA", "email": None, "department": None, "designation": None}]
+        copy = [{"employee_id": "EMP-1", "employee_name": "From copy", "email": None, "department": None, "designation": None, "source": "shared"}]
+        with patch.object(task_api, "refuse_restricted_employee"), patch.object(
+            task_api, "map_aira_employees_to_users", return_value={}
+        ), patch.object(task_api.hrms, "get_employees", return_value=aira) as direct:
+            with patch.object(task_api.shared_employees, "get_employees", return_value=copy):
+                self.assertEqual(task_api.get_hrms_employees()[0]["employee_name"], "From copy")
+                direct.assert_not_called()
+            with patch.object(task_api.shared_employees, "get_employees", return_value=None):
+                self.assertEqual(task_api.get_hrms_employees()[0]["employee_name"], "From AIRA")
+                direct.assert_called_once()
+
+    def test_the_access_screens_still_ask_aira_directly(self):
+        folder = Path(inspect.getfile(api)).parent.parent.parent
+        for relative in ("api/employee_access.py", "integrations/external/mapping.py", "integrations/external/hrms.py"):
+            text = (folder / relative).read_text(encoding="utf-8")
+            self.assertNotIn("shared_employees", text, relative)
+            self.assertNotIn("integrations.shared", text, relative)
 
 
 class TestSwitchAndPatch(SharedCase):

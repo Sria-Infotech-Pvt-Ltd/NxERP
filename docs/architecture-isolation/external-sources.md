@@ -32,5 +32,6 @@ Rules that do not change:
 ## Things that must not be forgotten
 
 - The AIRA key was pasted into a chat on 2026-12-30. Treat it as exposed and rotate it once the server file is in place.
-- Helpdesk does not read `employee_ref` yet. Moving its employee dropdown (and nothing security related) onto the Read API is a separate, optional change.
+- Helpdesk's task-form employee list (`api/task.py get_hrms_employees`) can now read `employee_ref` from the Read API through `helpdesk/integrations/shared/employees.py`. Off unless the site config key `nxerp_shared_employees` is set; it answers from the copy only when the AIRA sync reported success in the last 45 minutes, and otherwise (off, down, denied, empty, stale) asks AIRA exactly as before. Display only: `employee_access.py` and the AIRA identity mapping never use it (a test asserts that).
+- Attendance: no endpoint was found. A read-only probe of `aira.nxsys.in` on 2026-12-30 got 404 for `/api/external/attendance/`, `/attendances/`, `/employees/attendance/`, `/leaves/`, `/leave/`, `/departments/` and the usual schema/docs paths; only the employee list answers. Attendance (and anything like it) needs the AIRA team to add a read-only endpoint first. It would be a new contract `employee_presence` (employee id, date, plain status, no times and no leave reason).
 - The Frappe capture hooks never fire for `aira_hrms` (it is never an installed app) and Frappe feeds answer 422 for it, which the rebuild and reconcile already skip.
