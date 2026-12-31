@@ -280,7 +280,7 @@ PAGES = {
 	"solutions": {
 		"eyebrow": "Solutions",
 		"title": "Start from the work your team does",
-		"lead": "Pick the area you care about. Each one points to the product that covers it today, or says plainly that it is still to come.",
+		"lead": "Pick the area you care about. Each one points to the product that covers it today.",
 		"blocks": (
 			{
 				"icon": "chart",
@@ -344,7 +344,7 @@ PAGES = {
 	"roadmap": {
 		"eyebrow": "Roadmap",
 		"title": "What is available and what comes next",
-		"lead": "A plain list. Available means installed on this site and ready to be requested. Linked means a separate application on its own site, with its own sign-in. Coming soon means announced, not installed.",
+		"lead": "A plain list. Available means installed on this site and ready to be requested. Linked means a separate application on its own site, with its own sign-in.",
 		"blocks": (
 			{
 				"icon": "chart",
@@ -353,6 +353,7 @@ PAGES = {
 				"href": "/products/erpnext",
 				"cta": "Learn more",
 				"pill": "Available",
+				"product": "erpnext",
 			},
 			{
 				"icon": "headset",
@@ -361,6 +362,7 @@ PAGES = {
 				"href": "/products/helpdesk",
 				"cta": "Learn more",
 				"pill": "Available",
+				"product": "helpdesk",
 			},
 			{
 				"icon": "users",
@@ -369,6 +371,7 @@ PAGES = {
 				"href": "/products/aira-hrms",
 				"cta": "Learn more",
 				"pill": "Linked",
+				"product": "aira-hrms",
 			},
 			{
 				"icon": "layers",
@@ -377,6 +380,7 @@ PAGES = {
 				"href": "/products/project-budgeting",
 				"cta": "Learn more",
 				"pill": "Linked",
+				"product": "project-budgeting",
 			},
 		),
 		"sections": (
@@ -395,9 +399,9 @@ PAGES = {
 				"type": "steps",
 				"title": "How a product joins the platform",
 				"items": (
-					{"title": "It is announced", "body": "Listed here and on the products page as coming soon, with no sign-up and no sign-in."},
+					{"title": "It is listed", "body": "Shown here and on the products page, either as a linked application on its own site or as a product on its way."},
 					{"title": "It is installed and registered", "body": "Registered once, so the launcher, access rules and this site know about it."},
-					{"title": "It becomes available", "body": "The announcement is replaced by the product, and people can request access."},
+					{"title": "It becomes available", "body": "The listing is replaced by the product, and people can request access."},
 				),
 			},
 		),
@@ -504,7 +508,7 @@ NAV_STATIC = (
 		"children": (
 			{"title": "Overview", "desc": "Your apps in one place, access by role", "href": "/platform", "icon": "layers"},
 			{"title": "Access and security", "desc": "Decided on the server", "href": "/security", "icon": "shield"},
-			{"title": "Roadmap", "desc": "Available and coming soon", "href": "/roadmap", "icon": "list"},
+			{"title": "Roadmap", "desc": "Available and linked products", "href": "/roadmap", "icon": "list"},
 		),
 	},
 	{"label": "Solutions", "href": "/solutions"},

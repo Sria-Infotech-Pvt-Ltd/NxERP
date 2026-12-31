@@ -242,10 +242,16 @@
 .nxp-tile--soon .nxp-arrow { opacity: .7; }
 
 /* card grids (information pages, solutions) */
-.nxp-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
-.nxp-cards > li { display: flex; animation: nxp-rise .5s cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 70ms); }
+/* flex, not grid, so a card left alone on the last row is centred instead of sitting on the left */
+.nxp-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 1.25rem; }
+.nxp-cards > li { display: flex; flex: 0 1 calc((100% - 2 * 1.25rem) / 3); min-width: min(100%, 16rem); animation: nxp-rise .5s cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 70ms); }
 .nxp-cards .nxp-card { flex: 1; width: 100%; }
-.nxp-cards--5 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+/* a product's own mark on a card (Roadmap), a little larger than the line icons */
+.nxp-card .nxp-mark--card { width: 3.25rem; height: 3.25rem; border-radius: .9rem; }
+.nxp-card .nxp-mark--card img { width: 2rem; height: 2rem; border-radius: .45rem; }
+.nxp-card .nxp-mark--card.nxp-mark--dark img { width: 2.4rem; height: 2.4rem; border-radius: .35rem; }
+.nxp-cards--5 > li { flex-basis: calc((100% - 4 * 1.25rem) / 5); min-width: min(100%, 11rem); }
+@media (max-width: 640px) { .nxp-cards > li { flex-grow: 1; } }
 .nxp-card--link { text-decoration: none; color: inherit; transition: transform .18s, border-color .18s, box-shadow .18s; }
 .nxp-card--link:hover { transform: translateY(-4px); border-color: color-mix(in srgb, var(--brand-amber) 60%, var(--outline-gray-2)); box-shadow: 0 2px 4px var(--nxp-shadow-soft), 0 22px 40px -18px var(--nxp-shadow); }
 .nxp-card--link:focus-visible { outline: 3px solid var(--surface-accent-6); outline-offset: 3px; }
@@ -334,7 +340,11 @@
 
 /* ---- information pages: blocks, numbered flow, questions, tables, prose, offices, form ---- */
 .nxp-block { margin-top: clamp(2.5rem, 6vw, 4rem); }
-.nxp-flow { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+/* flex like .nxp-cards: a step left alone on the last row is centred */
+.nxp-flow { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 1.25rem; }
+.nxp-flow > li { flex: 0 1 calc((100% - 2 * 1.25rem) / 3); min-width: min(100%, 14rem); }
+.nxp-flow--4 > li { flex-basis: calc((100% - 3 * 1.25rem) / 4); }
+@media (max-width: 640px) { .nxp-flow > li { flex-grow: 1; } }
 .nxp-flow > li { display: flex; animation: nxp-rise .5s cubic-bezier(.2, .7, .2, 1) both; animation-delay: calc(var(--i, 0) * 70ms); }
 .nxp-flow .nxp-card { flex: 1; width: 100%; position: relative; }
 .nxp-faq { max-width: 46rem; margin: 0 auto; display: grid; gap: .75rem; }

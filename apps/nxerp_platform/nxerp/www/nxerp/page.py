@@ -27,5 +27,7 @@ def get_context(context):
 	context.contact = public_catalog.CONTACT
 	context.offices = public_catalog.OFFICES
 	context.products = public_site.products()
+	# a block that names a product shows that product's own mark; a product not listed on this site keeps the block's icon
+	context.product_by_key = {p["key"]: p for p in context.products}
 	# the forms post as the visitor: Frappe wants the session's CSRF token on a POST, guests included
 	context.csrf_token = frappe.sessions.get_csrf_token()

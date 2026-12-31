@@ -19,7 +19,9 @@
 				{% for b in page.blocks %}
 				<li style="--i: {{ loop.index0 }}">
 					{% if b.href %}<a class="nxp-card nxp-card--link" href="{{ b.href | e }}">{% else %}<div class="nxp-card">{% endif %}
-						<span class="nxp-icon"><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons[b.icon] }}</svg></span>
+						{% set pr = product_by_key.get(b.product) if b.product else None %}
+						{% if pr and (pr.mark or pr.logo) %}<span class="nxp-mark nxp-mark--card{% if pr.linked or pr.upcoming %} nxp-mark--dark{% endif %}"><img src="{{ (pr.mark or pr.logo) | e }}" alt="" /></span>
+						{% else %}<span class="nxp-icon"><svg viewBox="0 0 24 24" aria-hidden="true">{{ icons[b.icon] }}</svg></span>{% endif %}
 						<h3>{{ b.title | e }}{% if b.pill %}<span class="nxp-soon{% if b.pill == 'Available' %} nxp-soon--on{% endif %}">{{ b.pill | e }}</span>{% endif %}</h3>
 						<p>{{ b.body | e }}</p>
 						{% if b.href and b.cta %}<span class="nxp-card-cta">{{ b.cta | e }}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>{% endif %}
@@ -35,7 +37,7 @@
 			<div class="nxp-section-head"><h2 class="nxp-h2" id="sec-{{ loop.index }}">{{ sec.title | e }}</h2></div>
 
 			{% if sec.type == "steps" %}
-			<ol class="nxp-flow">
+			<ol class="nxp-flow{% if sec['items'] | length == 4 %} nxp-flow--4{% endif %}">
 				{% for it in sec["items"] %}
 				<li style="--i: {{ loop.index0 }}"><div class="nxp-card"><span class="nxp-step-no" aria-hidden="true">{{ loop.index }}</span><h3>{{ it.title | e }}</h3><p>{{ it.body | e }}</p></div></li>
 				{% endfor %}
