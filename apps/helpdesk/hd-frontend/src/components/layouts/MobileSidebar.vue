@@ -124,6 +124,9 @@ const agentPortalDropdown = computed(() => [
     onClick: () => window.open("https://docs.frappe.io/helpdesk"),
   },
   themeMenuItem.value,
+  ...(authStore.isAdmin
+    ? [{ label: __("Desk"), icon: "lucide-layout-dashboard", onClick: () => (window.location.href = "/desk/build") }]
+    : []),
   {
     label: __("Log out"),
     icon: "lucide-log-out",

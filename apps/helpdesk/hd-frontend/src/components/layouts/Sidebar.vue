@@ -190,6 +190,13 @@ const agentPortalDropdown = computed(() => [
     condition: () => !authStore.isRestrictedEmployee,
   },
   {
+    // the system back office: Build shows the full admin rail (users, email, logs); NXERP hides those tiles on the bare /desk screen. The server still refuses Desk to anyone without desk rights
+    label: __("Desk"),
+    icon: "lucide-layout-dashboard",
+    onClick: () => (window.location.href = "/desk/build"),
+    condition: () => authStore.isAdmin,
+  },
+  {
     group: __("Danger"),
     hideLabel: true,
     options: [
