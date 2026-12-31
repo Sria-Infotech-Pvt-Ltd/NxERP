@@ -19,6 +19,7 @@ from helpdesk.api.task import (
 from helpdesk.helpdesk.doctype.hd_task.hd_task import notify_overdue_tasks, permission_query
 from helpdesk.integrations.external import pbt, pbt_task_sync
 from helpdesk.test_utils import (
+    FAKE_EXTERNAL_CONFIG,
     FakePBTServer,
     FakeResponse,
     create_agent,
@@ -190,6 +191,19 @@ class TestPBTTaskSync(FrappeTestCase):
         with mock_external_api(pbt_feed(pbt_page([pbt_task(61)])), {"PBT_TASK_SYNC": "0"}) as calls:
             pbt_task_sync.sync_tasks()
         self.assertEqual(calls, [])
+
+    def test_the_switch_works_when_site_config_stores_it_as_a_number(self):
+        # `bench set-config -p PBT_TASK_SYNC 1` stores int 1; reading it used to raise and stop every run
+        config = {**FAKE_EXTERNAL_CONFIG, "PBT_TASK_SYNC": ""}
+        with patch.dict(frappe.conf, {"PBT_TASK_SYNC": 1}):
+            with mock_external_api(pbt_feed(pbt_page([pbt_task(62)])), config) as calls:
+                pbt_task_sync.sync_tasks()
+            self.assertTrue(calls)
+            self.assertTrue(get_synced_task(62))
+        with patch.dict(frappe.conf, {"PBT_TASK_SYNC": 0}):
+            with mock_external_api(pbt_feed(pbt_page([pbt_task(63)])), config) as calls:
+                pbt_task_sync.sync_tasks()
+            self.assertEqual(calls, [])
 
     # --- who is assigned and who sees it ---------------------------------------------------------
 

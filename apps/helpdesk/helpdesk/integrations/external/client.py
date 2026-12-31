@@ -31,7 +31,8 @@ class ExternalAPIError(Exception):
 
 def get_setting(name: str) -> str:
     """Environment first, then site_config.json. Secrets are only ever read here."""
-    return (os.environ.get(name) or frappe.conf.get(name) or "").strip()
+    # str(): `bench set-config -p` stores a number (PBT_TASK_SYNC 1 -> int), which has no .strip()
+    return str(os.environ.get(name) or frappe.conf.get(name) or "").strip()
 
 
 def get_json(
